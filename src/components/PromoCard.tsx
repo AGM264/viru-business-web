@@ -1,0 +1,183 @@
+import { useEffect, useRef } from "react";
+import {
+  Clock,
+  MapPin,
+  MessageCircle,
+  Navigation,
+  QrCode,
+  Ticket,
+} from "lucide-react";
+import {
+  formatDistance,
+  formatRemainingHours,
+  resolvePromoImageSrc,
+  type BusinessPromo,
+} from "../types/promo";
+import { CategoryBadge } from "./CategoryBadge";
+
+interface PromoCardProps {
+  promo: BusinessPromo;
+  isAlreadyClaimed: boolean;
+  onVisible: (promoId: string) => void;
+  onClaimCoupon: (promoId: string) => void;
+  onWhatsappClick: (promo: BusinessPromo) => void;
+  onDirectionsClick: (promo: BusinessPromo) => void;
+}
+
+export function PromoCard({
+  promo,
+  isAlreadyClaimed,
+  onVisible,
+  onClaimCoupon,
+  onWhatsappClick,
+  onDirectionsClick,
+}: PromoCardProps) {
+  const cardRef = useRef<HTMLElement | null>(null);
+  const trackedRef = useRef(false);
+
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || trackedRef.current) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting && !trackedRef.current) {
+          trackedRef.current = true;
+          onVisible(promo.id);
+        }
+      },
+      { threshold: 0.4 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [promo.id, onVisible]);
+
+  const imgSrc = resolvePromoImageSrc(promo.imageKey, promo.category);
+  const fallbackSrc = resolvePromoImageSrc("", promo.category);
+
+  return (
+    <article
+      ref={cardRef}
+      className="rounded-[22px] bg-[#1E293B] border border-[#334155] overflow-hidden shadow-lg transition-transform active:scale-[0.99]"
+    >
+      {/* Photo Header */}
+      <div className="relative h-[176px] w-full bg-[#0F172A]">
+        <img
+          src={imgSrc}
+          alt={`Foto de ${promo.businessName}`}
+          loading="lazy"
+          onError={(e) => {
+            const target = e.currentTarget;
+            if (target.src !== window.location.origin + fallbackSrc) {
+              target.src = fallbackSrc;
+            }
+          }}
+          className="w-full h-full object-cover"
+        />
+
+        <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-transparent to-black/60" />
+
+        {/* Top Row: Discount Pill + Open/Closed Status */}
+        <div className="absolute top-3 inset-x-3 flex items-center justify-between gap-2">
+          <span className="px-3 py-1 rounded-[12px] bg-[#FF5A36] text-white text-xs font-extrabold shadow-md">
+            -{promo.discountPercent}% OFF
+          </span>
+
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold ${
+              promo.isOpenNow
+                ? "bg-[#D1FAE5] text-[#065F46]"
+                : "bg-[#FEE2E2] text-[#DC2626]"
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                promo.isOpenNow ? "bg-[#059669]" : "bg-[#DC2626]"
+              }`}
+            />
+            {promo.isOpenNow ? "Abierto ahora" : "Cerrado"}
+          </span>
+        </div>
+
+        {/* Bottom Overlay: Category Badge + Distance Pill */}
+        <div className="absolute bottom-3 inset-x-3 flex items-center justify-between gap-2">
+          <CategoryBadge category={promo.category} />
+
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#111827]/85 text-white text-[11px] font-bold">
+            <MapPin className="w-3.5 h-3.5 text-[#FF5A36]" />
+            {formatDistance(promo.distanceMeters)}
+          </span>
+        </div>
+      </div>
+
+      {/* Card Body */}
+      <div className="p-4 space-y-2.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-lg font-extrabold text-[#F8FAFC] truncate">
+              {promo.businessName}
+            </h3>
+            <p className="text-xs text-[#CBD5E1] truncate">
+              {promo.subcategory} · {promo.neighborhood}
+            </p>
+          </div>
+
+          <span className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#283548] text-[#CBD5E1] text-[11px] font-semibold">
+            <Clock className="w-3 h-3" />
+            {formatRemainingHours(promo.expiresAtMillis)}
+          </span>
+        </div>
+
+        <p className="text-base font-bold text-[#F8FAFC] leading-snug">
+          {promo.offerTitle}
+        </p>
+
+        <p className="text-sm text-[#CBD5E1] line-clamp-2 leading-relaxed">
+          {promo.description}
+        </p>
+
+        <div className="pt-1 space-y-2.5">
+          {isAlreadyClaimed ? (
+            <button
+              type="button"
+              onClick={() => onClaimCoupon(promo.id)}
+              className="w-full h-12 rounded-[14px] bg-[#6366F1] hover:bg-[#4F46E5] text-white font-bold text-sm flex items-center justify-center gap-2 transition active:scale-[0.985]"
+            >
+              <QrCode className="w-[18px] h-[18px]" />
+              <span>Ver mi Cupón QR</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onClaimCoupon(promo.id)}
+              className="viru-gradient-btn w-full h-12 rounded-[14px] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md transition active:scale-[0.985]"
+            >
+              <Ticket className="w-[18px] h-[18px]" />
+              <span>Obtener Cupón</span>
+            </button>
+          )}
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => onWhatsappClick(promo)}
+              className="h-12 rounded-[12px] border border-[#16A34A]/45 bg-[#16A34A]/10 hover:bg-[#16A34A]/20 text-[#4ADE80] font-bold text-xs flex items-center justify-center gap-1.5 transition"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>WhatsApp</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onDirectionsClick(promo)}
+              className="h-12 rounded-[12px] border border-[#2563EB]/45 bg-[#2563EB]/10 hover:bg-[#2563EB]/20 text-[#60A5FA] font-bold text-xs flex items-center justify-center gap-1.5 transition"
+            >
+              <Navigation className="w-4 h-4" />
+              <span>Cómo llegar</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+}

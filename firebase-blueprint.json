@@ -1,0 +1,212 @@
+{
+  "entities": {
+    "Promocion": {
+      "title": "Promocion",
+      "description": "Promoción publicada por un comercio local de Virú en Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID del dueño de negocio autenticado en Firebase Auth"
+        },
+        "negocio": {
+          "type": "string",
+          "description": "Nombre comercial del negocio"
+        },
+        "subcategoria": {
+          "type": "string",
+          "description": "Subcategoría o especialidad del local"
+        },
+        "zona": {
+          "type": "string",
+          "description": "Zona o barrio dentro de Virú"
+        },
+        "categoria": {
+          "type": "string",
+          "enum": ["FARMACIA", "BAR_DISCOTECA", "COMIDA", "TIENDA"],
+          "description": "Categoría principal de la promoción"
+        },
+        "titulo": {
+          "type": "string",
+          "description": "Título llamativo de la oferta"
+        },
+        "descripcion": {
+          "type": "string",
+          "description": "Detalles y condiciones de la oferta"
+        },
+        "porcentajeDescuento": {
+          "type": "integer",
+          "description": "Porcentaje de descuento aplicado (5 a 90)"
+        },
+        "imagenUrl": {
+          "type": "string",
+          "description": "Clave local, URL https o Data URL comprimido (máx 800px)"
+        },
+        "whatsapp": {
+          "type": "string",
+          "description": "Número de WhatsApp de contacto"
+        },
+        "direccion": {
+          "type": "string",
+          "description": "Dirección física del local en Virú"
+        },
+        "latitud": {
+          "type": "number",
+          "description": "Latitud aproximada del local"
+        },
+        "longitud": {
+          "type": "number",
+          "description": "Longitud aproximada del local"
+        },
+        "distanciaMetros": {
+          "type": "integer",
+          "description": "Distancia estimada en metros"
+        },
+        "vigenciaHoras": {
+          "type": "integer",
+          "description": "Horas de vigencia de la promoción"
+        },
+        "vistas": {
+          "type": "integer",
+          "description": "Contador de vistas del anuncio"
+        },
+        "clicsWhatsapp": {
+          "type": "integer",
+          "description": "Contador de clics en el botón de WhatsApp"
+        },
+        "cuponesReclamados": {
+          "type": "integer",
+          "description": "Contador de cupones obtenidos por clientes"
+        },
+        "cuponesCanjeados": {
+          "type": "integer",
+          "description": "Contador de cupones canjeados en caja"
+        },
+        "activo": {
+          "type": "boolean",
+          "description": "Indica si la promoción está activa y visible en Explorar"
+        },
+        "abiertoAhora": {
+          "type": "boolean",
+          "description": "Indica si el local se encuentra abierto"
+        },
+        "fechaCreacion": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp del servidor (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "ownerId",
+        "negocio",
+        "subcategoria",
+        "zona",
+        "categoria",
+        "titulo",
+        "descripcion",
+        "porcentajeDescuento",
+        "imagenUrl",
+        "whatsapp",
+        "direccion",
+        "latitud",
+        "longitud",
+        "distanciaMetros",
+        "vigenciaHoras",
+        "vistas",
+        "clicsWhatsapp",
+        "cuponesReclamados",
+        "cuponesCanjeados",
+        "activo",
+        "abiertoAhora",
+        "fechaCreacion"
+      ]
+    },
+    "Cupon": {
+      "title": "Cupon",
+      "description": "Cupón QR reclamado por un usuario para una promoción.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID del cliente que reclamó el cupón"
+        },
+        "promoOwnerId": {
+          "type": "string",
+          "description": "UID del comercio dueño de la promoción"
+        },
+        "codigoUnico": {
+          "type": "string",
+          "description": "Código alfanumérico único (ej. VB-XXXX-XX)"
+        },
+        "promocionId": {
+          "type": "string",
+          "description": "ID del documento en la colección promociones"
+        },
+        "negocioNombre": {
+          "type": "string",
+          "description": "Nombre del negocio de la promoción"
+        },
+        "tituloOferta": {
+          "type": "string",
+          "description": "Título de la oferta"
+        },
+        "porcentajeDescuento": {
+          "type": "integer",
+          "description": "Porcentaje de descuento"
+        },
+        "categoria": {
+          "type": "string",
+          "enum": ["FARMACIA", "BAR_DISCOTECA", "COMIDA", "TIENDA"],
+          "description": "Categoría de la promoción"
+        },
+        "vigenciaHoras": {
+          "type": "integer",
+          "description": "Horas de vigencia heredadas de la promoción"
+        },
+        "qrPayload": {
+          "type": "string",
+          "description": "Payload codificado en el código QR"
+        },
+        "estado": {
+          "type": "string",
+          "enum": ["activo", "canjeado"],
+          "description": "Estado del cupón"
+        },
+        "fechaReclamo": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp del servidor al reclamar"
+        },
+        "fechaCanje": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp del servidor al canjear en caja"
+        }
+      },
+      "required": [
+        "userId",
+        "promoOwnerId",
+        "codigoUnico",
+        "promocionId",
+        "negocioNombre",
+        "tituloOferta",
+        "porcentajeDescuento",
+        "categoria",
+        "vigenciaHoras",
+        "qrPayload",
+        "estado",
+        "fechaReclamo"
+      ]
+    }
+  },
+  "firestore": {
+    "/promociones/{promoId}": {
+      "schema": { "$ref": "#/entities/Promocion" },
+      "description": "Promociones locales de Virú Business sincronizadas en tiempo real"
+    },
+    "/cupones/{couponId}": {
+      "schema": { "$ref": "#/entities/Cupon" },
+      "description": "Cupones digitales reclamados por los usuarios y validados en caja"
+    }
+  }
+}

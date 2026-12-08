@@ -1,0 +1,162 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Catch-all deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['FARMACIA', 'BAR_DISCOTECA', 'COMIDA', 'TIENDA'];
+    }
+
+    function isValidPromocion(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.negocio is string && data.negocio.size() >= 1 && data.negocio.size() <= 100 &&
+             data.subcategoria is string && data.subcategoria.size() >= 1 && data.subcategoria.size() <= 100 &&
+             data.zona is string && data.zona.size() >= 1 && data.zona.size() <= 80 &&
+             isValidCategory(data.categoria) &&
+             data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 140 &&
+             data.descripcion is string && data.descripcion.size() <= 500 &&
+             data.porcentajeDescuento is int && data.porcentajeDescuento >= 5 && data.porcentajeDescuento <= 90 &&
+             data.imagenUrl is string && data.imagenUrl.size() >= 1 && data.imagenUrl.size() <= 750000 &&
+             data.whatsapp is string && data.whatsapp.size() >= 6 && data.whatsapp.size() <= 30 &&
+             data.direccion is string && data.direccion.size() >= 1 && data.direccion.size() <= 160 &&
+             data.latitud is number && data.longitud is number &&
+             data.distanciaMetros is int && data.distanciaMetros >= 0 && data.distanciaMetros <= 50000 &&
+             data.vigenciaHoras is int && data.vigenciaHoras >= 1 && data.vigenciaHoras <= 168 &&
+             data.vistas is int && data.vistas >= 0 &&
+             data.clicsWhatsapp is int && data.clicsWhatsapp >= 0 &&
+             data.cuponesReclamados is int && data.cuponesReclamados >= 0 &&
+             data.cuponesCanjeados is int && data.cuponesCanjeados >= 0 &&
+             data.activo is bool &&
+             data.abiertoAhora is bool &&
+             data.fechaCreacion is timestamp && data.fechaCreacion <= request.time;
+    }
+
+    function isValidCupon(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.promoOwnerId is string && data.promoOwnerId.size() >= 1 && data.promoOwnerId.size() <= 128 &&
+             data.codigoUnico is string && data.codigoUnico.size() >= 4 && data.codigoUnico.size() <= 32 &&
+             data.promocionId is string && isValidId(data.promocionId) &&
+             data.negocioNombre is string && data.negocioNombre.size() >= 1 && data.negocioNombre.size() <= 100 &&
+             data.tituloOferta is string && data.tituloOferta.size() >= 1 && data.tituloOferta.size() <= 140 &&
+             data.porcentajeDescuento is int && data.porcentajeDescuento >= 5 && data.porcentajeDescuento <= 90 &&
+             isValidCategory(data.categoria) &&
+             data.vigenciaHoras is int && data.vigenciaHoras >= 1 && data.vigenciaHoras <= 168 &&
+             data.qrPayload is string && data.qrPayload.size() >= 5 && data.qrPayload.size() <= 240 &&
+             data.estado in ['activo', 'canjeado'] &&
+             data.fechaReclamo is timestamp && data.fechaReclamo <= request.time &&
+             (!('fechaCanje' in data) || data.fechaCanje == null || (data.fechaCanje is timestamp && data.fechaCanje <= request.time));
+    }
+
+    match /promociones/{promoId} {
+      // Lectura pública para que los visitantes exploren todas las promociones sin iniciar sesión
+      allow read: if true;
+
+      // Solo usuarios autenticados pueden crear sus propias promociones
+      allow create: if isSignedIn() &&
+                       isValidId(promoId) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'ownerId', 'negocio', 'subcategoria', 'zona', 'categoria',
+                         'titulo', 'descripcion', 'porcentajeDescuento', 'imagenUrl',
+                         'whatsapp', 'direccion', 'latitud', 'longitud', 'distanciaMetros',
+                         'vigenciaHoras', 'vistas', 'clicsWhatsapp', 'cuponesReclamados',
+                         'cuponesCanjeados', 'activo', 'abiertoAhora', 'fechaCreacion'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerId', 'negocio', 'subcategoria', 'zona', 'categoria',
+                         'titulo', 'descripcion', 'porcentajeDescuento', 'imagenUrl',
+                         'whatsapp', 'direccion', 'latitud', 'longitud', 'distanciaMetros',
+                         'vigenciaHoras', 'vistas', 'clicsWhatsapp', 'cuponesReclamados',
+                         'cuponesCanjeados', 'activo', 'abiertoAhora', 'fechaCreacion'
+                       ]) &&
+                       isValidPromocion(incoming());
+
+      // Actualización basada en acciones: edición del dueño o incrementos unitarios de métricas
+      allow update: if isSignedIn() &&
+                       isValidId(promoId) &&
+                       isValidPromocion(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().fechaCreacion == existing().fechaCreacion &&
+                       (
+                         (existing().ownerId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'negocio', 'subcategoria', 'zona', 'categoria', 'titulo',
+                            'descripcion', 'porcentajeDescuento', 'imagenUrl', 'whatsapp',
+                            'direccion', 'vigenciaHoras', 'abiertoAhora', 'activo'
+                          ])) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['vistas']) &&
+                          incoming().vistas == existing().vistas + 1) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['clicsWhatsapp']) &&
+                          incoming().clicsWhatsapp == existing().clicsWhatsapp + 1) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['cuponesReclamados']) &&
+                          incoming().cuponesReclamados == existing().cuponesReclamados + 1) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['cuponesCanjeados']) &&
+                          incoming().cuponesCanjeados == existing().cuponesCanjeados + 1)
+                       );
+
+      allow delete: if isSignedIn() && isValidId(promoId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /cupones/{couponId} {
+      // Solo el cliente dueño del cupón o el comercio dueño de la promoción pueden leer el cupón
+      allow get: if isSignedIn() && isValidId(couponId) && (existing().userId == request.auth.uid || existing().promoOwnerId == request.auth.uid);
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || existing().promoOwnerId == request.auth.uid);
+
+      // El usuario autenticado crea su propio cupón siempre vinculado a una promoción existente
+      allow create: if isSignedIn() &&
+                       isValidId(couponId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().estado == 'activo' &&
+                       exists(/databases/$(database)/documents/promociones/$(incoming().promocionId)) &&
+                       incoming().keys().hasAll([
+                         'userId', 'promoOwnerId', 'codigoUnico', 'promocionId',
+                         'negocioNombre', 'tituloOferta', 'porcentajeDescuento',
+                         'categoria', 'vigenciaHoras', 'qrPayload', 'estado', 'fechaReclamo'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'promoOwnerId', 'codigoUnico', 'promocionId',
+                         'negocioNombre', 'tituloOferta', 'porcentajeDescuento',
+                         'categoria', 'vigenciaHoras', 'qrPayload', 'estado',
+                         'fechaReclamo', 'fechaCanje'
+                       ]) &&
+                       isValidCupon(incoming());
+
+      // Transición terminal irreversible: solo pasa de 'activo' a 'canjeado'
+      allow update: if isSignedIn() &&
+                       isValidId(couponId) &&
+                       isValidCupon(incoming()) &&
+                       (existing().userId == request.auth.uid || existing().promoOwnerId == request.auth.uid) &&
+                       existing().estado == 'activo' &&
+                       incoming().estado == 'canjeado' &&
+                       incoming().userId == existing().userId &&
+                       incoming().promoOwnerId == existing().promoOwnerId &&
+                       incoming().codigoUnico == existing().codigoUnico &&
+                       incoming().promocionId == existing().promocionId &&
+                       incoming().fechaReclamo == existing().fechaReclamo &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'fechaCanje']) &&
+                       incoming().fechaCanje is timestamp && incoming().fechaCanje <= request.time;
+
+      allow delete: if false;
+    }
+  }
+}

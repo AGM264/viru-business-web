@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    background-color: #0f172a;
+    color: #f8fafc;
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.viru-gradient-btn {
+  background: linear-gradient(90deg, #ff6a28 0%, #e11d74 100%);
+}
+
+.viru-gradient-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
