@@ -1,30 +1,46 @@
-import { useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import type { User } from "firebase/auth";
 import {
   AlertCircle,
+  Calendar,
   CheckCircle2,
   Clock,
   Eye,
   ImagePlus,
   Loader2,
   LogOut,
+  Mail,
   MessageCircle,
+  PauseCircle,
   Pencil,
+  PlayCircle,
   QrCode,
   ScanLine,
+  ShieldCheck,
+  Sparkles,
+  Star,
   Store,
   Ticket,
+  Trash2,
   UserCircle2,
+  Users,
   X,
 } from "lucide-react";
 import {
   CATEGORY_META,
+  buildActivationWhatsappUrl,
+  defaultVipExpiryIsoDate,
   evaluateBusinessSchedule,
+  formatExpiryDateShort,
+  isMerchantExpired,
+  parseIsoDateToEndOfDayMillis,
   resolvePromoImageSrc,
+  type AuthorizedMerchant,
   type BusinessPromo,
   type Coupon,
   type CouponRedeemResult,
   type ManualOpenStatus,
+  type MerchantAccessRole,
   type MerchantMetrics,
   type PromoCategory,
   type PublishPromoInput,
@@ -36,20 +52,39 @@ import { ViruLogo } from "./ViruLogo";
 
 interface MerchantViewProps {
   user: User | null;
+  accessRole: MerchantAccessRole;
+  currentMerchantRecord: AuthorizedMerchant | null;
   promos: BusinessPromo[];
+  manageablePromos: BusinessPromo[];
+  authorizedMerchants: AuthorizedMerchant[];
+  adminContactWhatsapp: string;
   currentMinutesOfDay: number;
   isLoadingPromos: boolean;
   metrics: MerchantMetrics;
   activeCoupons: Coupon[];
+  upgradeModalOpen: boolean;
+  onOpenUpgradeModal: () => void;
+  onCloseUpgradeModal: () => void;
   onSignOut: () => void;
-  onPublishPromo: (input: PublishPromoInput) => Promise<void>;
+  onPublishPromo: (input: PublishPromoInput) => Promise<boolean>;
   onUpdatePromo: (promoId: string, input: PublishPromoInput) => Promise<void>;
   onUpdateManualStatus: (
     promo: BusinessPromo,
     status: ManualOpenStatus
   ) => Promise<void>;
+  onTogglePromoActive: (promo: BusinessPromo) => Promise<void>;
+  onTogglePromoFeatured: (promo: BusinessPromo) => Promise<void>;
+  onDeletePromo: (promo: BusinessPromo) => Promise<void>;
   onLoadSamplePromos: () => Promise<void>;
   onRedeemCode: (rawCode: string) => Promise<CouponRedeemResult>;
+  onAuthorizeMerchant: (
+    email: string,
+    businessName: string,
+    expiresAtMillis: number | null
+  ) => Promise<void>;
+  onToggleAuthorizedMerchant: (merchant: AuthorizedMerchant) => Promise<void>;
+  onRemoveAuthorizedMerchant: (merchant: AuthorizedMerchant) => Promise<void>;
+  onSaveAdminWhatsapp: (phone: string) => Promise<void>;
   onNotify: (message: string) => void;
 }
 
@@ -71,20 +106,53 @@ function parseDiscountInput(raw: string): number {
 
 export function MerchantView({
   user,
+  accessRole,
+  currentMerchantRecord,
   promos,
+  manageablePromos,
+  authorizedMerchants,
+  adminContactWhatsapp,
   currentMinutesOfDay,
   isLoadingPromos,
   metrics,
   activeCoupons,
+  upgradeModalOpen,
+  onOpenUpgradeModal,
+  onCloseUpgradeModal,
   onSignOut,
   onPublishPromo,
   onUpdatePromo,
   onUpdateManualStatus,
+  onTogglePromoActive,
+  onTogglePromoFeatured,
+  onDeletePromo,
   onLoadSamplePromos,
   onRedeemCode,
+  onAuthorizeMerchant,
+  onToggleAuthorizedMerchant,
+  onRemoveAuthorizedMerchant,
+  onSaveAdminWhatsapp,
   onNotify,
 }: MerchantViewProps) {
   const [authError, setAuthError] = useState<string | null>(null);
+  const [adminSection, setAdminSection] = useState<"ads" | "stores">("ads");
+
+  // Store Management State (Super Admin)
+  const [newMerchantEmail, setNewMerchantEmail] = useState("");
+  const [newMerchantName, setNewMerchantName] = useState("");
+  const [newMerchantExpiry, setNewMerchantExpiry] = useState(() =>
+    defaultVipExpiryIsoDate(30)
+  );
+  const [isAddingMerchant, setIsAddingMerchant] = useState(false);
+  const [addMerchantError, setAddMerchantError] = useState<string | null>(null);
+  const [adminWhatsappDraft, setAdminWhatsappDraft] = useState(adminContactWhatsapp);
+  const [isSavingWhatsapp, setIsSavingWhatsapp] = useState(false);
+  const [promoPendingDelete, setPromoPendingDelete] = useState<BusinessPromo | null>(null);
+  const [merchantPendingDelete, setMerchantPendingDelete] = useState<AuthorizedMerchant | null>(null);
+
+  useEffect(() => {
+    setAdminWhatsappDraft(adminContactWhatsapp);
+  }, [adminContactWhatsapp]);
 
   // Publish / Edit Form State
   const [editingPromoId, setEditingPromoId] = useState<string | null>(null);
@@ -169,7 +237,10 @@ export function MerchantView({
 
   const isDataUrl = imageUrl.trim().toLowerCase().startsWith("data:image");
   const parsedDiscount = parseDiscountInput(discountInput);
-  const ownedPromos = promos.filter((p) => p.ownerId === user.uid);
+  const isSuperAdmin = accessRole === "super_admin";
+  const isVip = accessRole === "authorized";
+  const isFreemium = accessRole === "freemium";
+  const canUseDashboard = accessRole !== "loading";
 
   function resetForm() {
     setEditingPromoId(null);
@@ -264,8 +335,10 @@ export function MerchantView({
         await onUpdatePromo(editingPromoId, payload);
         resetForm();
       } else {
-        await onPublishPromo(payload);
-        resetForm();
+        const published = await onPublishPromo(payload);
+        if (published) {
+          resetForm();
+        }
       }
     } catch (err) {
       setFormError(
@@ -299,8 +372,64 @@ export function MerchantView({
     }
   }
 
+  async function handleAuthorizeSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (isAddingMerchant) return;
+    const trimmedExpiry = newMerchantExpiry.trim();
+    const expiresAtMillis = trimmedExpiry
+      ? parseIsoDateToEndOfDayMillis(trimmedExpiry)
+      : null;
+    if (trimmedExpiry && expiresAtMillis === null) {
+      setAddMerchantError(
+        "Formato de fecha inválido. Usa YYYY-MM-DD (ej. 2026-12-31) o déjalo vacío."
+      );
+      return;
+    }
+    setAddMerchantError(null);
+    setIsAddingMerchant(true);
+    try {
+      await onAuthorizeMerchant(
+        newMerchantEmail,
+        newMerchantName,
+        expiresAtMillis
+      );
+      setNewMerchantEmail("");
+      setNewMerchantName("");
+      setNewMerchantExpiry(defaultVipExpiryIsoDate(30));
+    } catch (err) {
+      setAddMerchantError(
+        err instanceof Error ? err.message : "No se pudo autorizar el correo."
+      );
+    } finally {
+      setIsAddingMerchant(false);
+    }
+  }
+
+  async function handleSaveWhatsappSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (isSavingWhatsapp) return;
+    setIsSavingWhatsapp(true);
+    try {
+      await onSaveAdminWhatsapp(adminWhatsappDraft);
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "No se pudo guardar el número."
+      );
+    } finally {
+      setIsSavingWhatsapp(false);
+    }
+  }
+
   const accountLabel =
     user.email?.trim() || user.displayName?.trim() || "Comercio autenticado";
+
+  function handleRequestActivationWhatsapp() {
+    window.open(
+      buildActivationWhatsappUrl(adminContactWhatsapp),
+      "_blank",
+      "noopener"
+    );
+  }
 
   return (
     <div className="p-4 space-y-4 pb-8">
@@ -308,15 +437,45 @@ export function MerchantView({
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h1 className="text-2xl font-extrabold text-[#F8FAFC]">
-              Modo Comercio
-            </h1>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-2xl font-extrabold text-[#F8FAFC]">
+                Modo Comercio
+              </h1>
+              {isSuperAdmin && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#312E81] text-[#C7D2FE] text-[11px] font-bold">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Súper Admin
+                </span>
+              )}
+              {isVip && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#064E3B] text-[#6EE7B7] text-[11px] font-bold">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  VIP Ilimitado
+                </span>
+              )}
+              {isFreemium && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#4C190D] text-[#FF8A65] text-[11px] font-bold">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Gratis ({metrics.activePromosCount}/1)
+                </span>
+              )}
+            </div>
             <p className="text-xs text-[#CBD5E1] mt-0.5">
-              Publica promociones en Firestore y valida cupones en caja
+              {isSuperAdmin
+                ? "Control total de anuncios, destacados y comercios VIP en Virú"
+                : isVip
+                  ? "Cuenta VIP ilimitada · Publica ofertas y valida cupones en caja"
+                  : isFreemium
+                    ? "Prueba gratis publicando hasta 1 anuncio activo en Virú"
+                    : "Verificando plan comercial en Virú Business..."}
             </p>
           </div>
           <div className="w-11 h-11 rounded-[14px] bg-[#312E81] flex items-center justify-center text-[#818CF8]">
-            <Store className="w-6 h-6" />
+            {isSuperAdmin ? (
+              <ShieldCheck className="w-6 h-6" />
+            ) : (
+              <Store className="w-6 h-6" />
+            )}
           </div>
         </div>
 
@@ -338,57 +497,376 @@ export function MerchantView({
         </div>
       </div>
 
-      {/* Mini Analytics Dashboard */}
-      <div className="space-y-2.5">
-        <h2 className="text-base font-bold text-[#F8FAFC]">
-          Rendimiento en Virú
-        </h2>
-
-        <div className="grid grid-cols-3 gap-2.5">
-          <MetricCard
-            title="Vistas"
-            value={metrics.totalViews}
-            icon={<Eye className="w-4 h-4 text-[#818CF8]" />}
-            iconBg="bg-[#312E81]"
-          />
-          <MetricCard
-            title="WhatsApp"
-            value={metrics.totalWhatsappClicks}
-            icon={<MessageCircle className="w-4 h-4 text-[#34D399]" />}
-            iconBg="bg-[#064E3B]"
-          />
-          <MetricCard
-            title="Canjeados"
-            value={metrics.totalCouponsRedeemed}
-            icon={<Ticket className="w-4 h-4 text-[#FF5A36]" />}
-            iconBg="bg-[#4C190D]"
-          />
+      {!canUseDashboard && (
+        <div className="rounded-[22px] bg-[#1E293B] border border-[#334155] p-8 flex flex-col items-center justify-center gap-3 text-center">
+          <Loader2 className="w-8 h-8 text-[#FF5A36] animate-spin" />
+          <p className="text-sm font-semibold text-[#F8FAFC]">
+            Verificando acceso de comercio...
+          </p>
         </div>
+      )}
 
-        {/* Validate Coupon CTA */}
-        <div className="rounded-[18px] bg-[#111827] border border-[#334155] p-4 flex items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-bold text-white">
-              Validar cupón en caja
-            </p>
-            <p className="text-xs text-white/75 mt-0.5">
-              Escanea o ingresa el código QR del cliente
-            </p>
+      {/* Freemium Plan Banner */}
+      {canUseDashboard && isFreemium && (
+        <div className="rounded-[20px] bg-[#1E293B] border border-[#FF5A36]/45 p-4 space-y-3 shadow-lg">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#4C190D] flex items-center justify-center text-[#FF5A36] shrink-0">
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-[#F8FAFC]">
+                {metrics.activePromosCount >= 1
+                  ? "Límite gratuito alcanzado (1/1)"
+                  : `Plan Gratuito de Prueba (${metrics.activePromosCount}/1)`}
+              </p>
+              <p className="text-xs text-[#CBD5E1] mt-0.5 leading-relaxed">
+                {currentMerchantRecord && isMerchantExpired(currentMerchantRecord)
+                  ? `Tu plan VIP venció el ${formatExpiryDateShort(currentMerchantRecord.expiresAtMillis)}. Ahora estás en plan gratuito (1 anuncio activo).`
+                  : currentMerchantRecord && !currentMerchantRecord.isActive
+                    ? "Tu cuenta VIP está pausada temporalmente. Puedes mantener hasta 1 anuncio activo gratis."
+                    : metrics.activePromosCount >= 1
+                      ? "Ya tienes 1 anuncio activo. Pásate al Plan VIP Ilimitado para publicar más ofertas y destacar en Virú."
+                      : "Publica 1 anuncio activo gratis o activa el Plan VIP para publicaciones ilimitadas e insignia Destacado."}
+              </p>
+            </div>
           </div>
           <button
             type="button"
-            onClick={() => {
-              setValidatorCode("");
-              setValidatorResult(null);
-              setValidatorOpen(true);
-            }}
-            className="viru-gradient-btn shrink-0 h-11 px-4 rounded-[14px] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-md"
+            onClick={onOpenUpgradeModal}
+            className="viru-gradient-btn w-full h-11 rounded-[14px] text-white text-xs font-bold inline-flex items-center justify-center gap-2 shadow-md"
           >
-            <QrCode className="w-4 h-4" />
-            <span>Validar</span>
+            <Star className="w-4 h-4 fill-white" />
+            <span>Solicitar Plan Ilimitado / Destacado</span>
           </button>
         </div>
-      </div>
+      )}
+
+      {/* VIP Expiration Banner */}
+      {canUseDashboard && isVip && currentMerchantRecord?.expiresAtMillis && (
+        <div className="rounded-[14px] bg-[#064E3B]/40 border border-[#059669]/50 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[#D1FAE5]">
+          <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
+          <span>
+            Plan VIP Ilimitado activo · Vence el{" "}
+            {formatExpiryDateShort(currentMerchantRecord.expiresAtMillis)}
+          </span>
+        </div>
+      )}
+
+      {canUseDashboard && isSuperAdmin && (
+        <div className="rounded-[16px] bg-[#1E293B] border border-[#334155] p-1 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setAdminSection("ads")}
+            className={`h-10 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
+              adminSection === "ads"
+                ? "bg-[#0F172A] text-[#FF5A36] border border-[#FF5A36]/50"
+                : "text-[#CBD5E1] hover:text-white"
+            }`}
+          >
+            <Store className="w-4 h-4" />
+            <span>Anuncios ({manageablePromos.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminSection("stores")}
+            className={`h-10 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
+              adminSection === "stores"
+                ? "bg-[#0F172A] text-[#FF5A36] border border-[#FF5A36]/50"
+                : "text-[#CBD5E1] hover:text-white"
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>Gestión de Comercios ({authorizedMerchants.length})</span>
+          </button>
+        </div>
+      )}
+
+      {canUseDashboard && isSuperAdmin && adminSection === "stores" && (
+        <div className="space-y-4">
+          <form
+            onSubmit={handleAuthorizeSubmit}
+            className="rounded-[22px] bg-[#1E293B] border border-[#334155] p-4 sm:p-5 space-y-3.5 shadow-lg"
+          >
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-[#818CF8]" />
+              <h2 className="text-base font-extrabold text-[#F8FAFC]">
+                Autorizar nuevo comercio VIP
+              </h2>
+            </div>
+            <p className="text-xs text-[#CBD5E1]">
+              Agrega el correo de Google del cliente y su fecha de vencimiento
+              para habilitarle publicaciones ilimitadas.
+            </p>
+            <div>
+              <label className="block text-xs font-bold text-[#CBD5E1] mb-1">
+                Correo Google del comercio *
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  value={newMerchantEmail}
+                  onChange={(e) => {
+                    setNewMerchantEmail(e.target.value);
+                    setAddMerchantError(null);
+                  }}
+                  placeholder="ej. mirestaurante@gmail.com"
+                  className="w-full h-11 pl-10 pr-3.5 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:outline-none focus:border-[#FF5A36]"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#CBD5E1] mb-1">
+                Nombre del negocio (referencia)
+              </label>
+              <input
+                type="text"
+                value={newMerchantName}
+                onChange={(e) => setNewMerchantName(e.target.value)}
+                placeholder="Ej. Pollería Don Pepe"
+                className="w-full h-11 px-3.5 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:outline-none focus:border-[#FF5A36]"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-[#CBD5E1]">
+                Fecha de vencimiento (opcional)
+              </label>
+              <div className="relative">
+                <Calendar className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="date"
+                  value={newMerchantExpiry}
+                  onChange={(e) => {
+                    setNewMerchantExpiry(e.target.value);
+                    setAddMerchantError(null);
+                  }}
+                  className="w-full h-11 pl-10 pr-3.5 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm text-[#F8FAFC] [color-scheme:dark] focus:outline-none focus:border-[#FF5A36]"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: "+30 días", val: defaultVipExpiryIsoDate(30) },
+                  { label: "+90 días", val: defaultVipExpiryIsoDate(90) },
+                  { label: "1 año", val: defaultVipExpiryIsoDate(365) },
+                  { label: "Sin límite", val: "" },
+                ].map((preset) => {
+                  const active = newMerchantExpiry === preset.val;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setNewMerchantExpiry(preset.val);
+                        setAddMerchantError(null);
+                      }}
+                      className={`h-8 px-2.5 rounded-lg text-[11px] font-bold border transition ${
+                        active
+                          ? "bg-[#312E81] text-[#C7D2FE] border-[#6366F1]"
+                          : "bg-[#0F172A] text-[#CBD5E1] border-[#334155]"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {addMerchantError && (
+              <div className="rounded-xl bg-[#7F1D1D]/70 border border-[#F87171]/40 px-3 py-2 text-xs text-[#FEE2E2]">
+                {addMerchantError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isAddingMerchant}
+              className="viru-gradient-btn w-full h-11 rounded-[14px] text-white font-bold text-xs inline-flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              {isAddingMerchant ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Autorizando...</span>
+                </>
+              ) : (
+                <span>Autorizar comercio VIP</span>
+              )}
+            </button>
+          </form>
+
+          <section className="rounded-[22px] bg-[#1E293B] border border-[#334155] p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-extrabold text-[#F8FAFC]">
+                Comercios VIP autorizados
+              </h2>
+              <span className="px-2.5 py-0.5 rounded-full bg-[#312E81] text-[#C7D2FE] text-xs font-bold">
+                {authorizedMerchants.length}
+              </span>
+            </div>
+
+            {authorizedMerchants.length === 0 ? (
+              <p className="text-xs text-[#94A3B8]">
+                Aún no has autorizado comercios VIP. Usa el formulario superior
+                para activar clientes.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {authorizedMerchants.map((merchant) => {
+                  const expired = isMerchantExpired(merchant);
+                  return (
+                    <div
+                      key={merchant.email}
+                      className="rounded-[14px] bg-[#0F172A] border border-[#334155] p-3 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="text-xs font-bold text-[#F8FAFC] truncate">
+                            {merchant.businessName || "Comercio autorizado"}
+                          </p>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              expired
+                                ? "bg-[#FEE2E2] text-[#DC2626]"
+                                : merchant.isActive
+                                  ? "bg-[#D1FAE5] text-[#065F46]"
+                                  : "bg-[#FEF3C7] text-[#111827]"
+                            }`}
+                          >
+                            {expired
+                              ? "Vencido"
+                              : merchant.isActive
+                                ? "Activo"
+                                : "Pausado"}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#94A3B8] truncate">
+                          {merchant.email}
+                        </p>
+                        <p
+                          className={`text-[11px] font-medium ${
+                            expired ? "text-[#F87171]" : "text-[#94A3B8]"
+                          }`}
+                        >
+                          Vence: {formatExpiryDateShort(merchant.expiresAtMillis)}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void onToggleAuthorizedMerchant(merchant)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                            merchant.isActive
+                              ? "border-[#D97706]/50 text-[#FBBF24] hover:bg-[#283548]"
+                              : "border-[#059669]/50 text-[#34D399] hover:bg-[#283548]"
+                          }`}
+                        >
+                          {merchant.isActive ? "Pausar" : "Activar"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMerchantPendingDelete(merchant)}
+                          aria-label={`Quitar acceso a ${merchant.email}`}
+                          className="w-8 h-8 rounded-lg border border-[#F87171]/40 text-[#F87171] hover:bg-[#7F1D1D]/40 flex items-center justify-center transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <form
+            onSubmit={handleSaveWhatsappSubmit}
+            className="rounded-[22px] bg-[#1E293B] border border-[#334155] p-4 sm:p-5 space-y-3"
+          >
+            <h2 className="text-base font-extrabold text-[#F8FAFC]">
+              WhatsApp de activación (Monetización)
+            </h2>
+            <p className="text-xs text-[#CBD5E1]">
+              Número al que escribirán los negocios al tocar &quot;Solicitar
+              activación por WhatsApp&quot;. Actual:{" "}
+              <span className="font-bold text-white">
+                {adminContactWhatsapp}
+              </span>
+            </p>
+            <div className="flex gap-2">
+              <input
+                type="tel"
+                value={adminWhatsappDraft}
+                onChange={(e) => setAdminWhatsappDraft(e.target.value)}
+                placeholder="+519..."
+                className="flex-1 h-11 px-3.5 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm text-[#F8FAFC] focus:outline-none focus:border-[#FF5A36]"
+              />
+              <button
+                type="submit"
+                disabled={isSavingWhatsapp}
+                className="h-11 px-4 rounded-[14px] border border-[#FF5A36]/60 bg-[#0F172A] hover:bg-[#283548] text-xs font-bold text-[#FF5A36] transition disabled:opacity-60"
+              >
+                {isSavingWhatsapp ? "..." : "Guardar"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {canUseDashboard && (!isSuperAdmin || adminSection === "ads") && (
+        <>
+          {/* Mini Analytics Dashboard */}
+          <div className="space-y-2.5">
+            <h2 className="text-base font-bold text-[#F8FAFC]">
+              {isSuperAdmin ? "Rendimiento global en Virú" : "Rendimiento en Virú"}
+            </h2>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <MetricCard
+                title="Vistas"
+                value={metrics.totalViews}
+                icon={<Eye className="w-4 h-4 text-[#818CF8]" />}
+                iconBg="bg-[#312E81]"
+              />
+              <MetricCard
+                title="WhatsApp"
+                value={metrics.totalWhatsappClicks}
+                icon={<MessageCircle className="w-4 h-4 text-[#34D399]" />}
+                iconBg="bg-[#064E3B]"
+              />
+              <MetricCard
+                title="Canjeados"
+                value={metrics.totalCouponsRedeemed}
+                icon={<Ticket className="w-4 h-4 text-[#FF5A36]" />}
+                iconBg="bg-[#4C190D]"
+              />
+            </div>
+
+            {/* Validate Coupon CTA */}
+            <div className="rounded-[18px] bg-[#111827] border border-[#334155] p-4 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-bold text-white">
+                  Validar cupón en caja
+                </p>
+                <p className="text-xs text-white/75 mt-0.5">
+                  Escanea o ingresa el código QR del cliente
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setValidatorCode("");
+                  setValidatorResult(null);
+                  setValidatorOpen(true);
+                }}
+                className="viru-gradient-btn shrink-0 h-11 px-4 rounded-[14px] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-md"
+              >
+                <QrCode className="w-4 h-4" />
+                <span>Validar</span>
+              </button>
+            </div>
+          </div>
 
       {/* Publish / Edit Form */}
       <form
@@ -763,17 +1241,19 @@ export function MerchantView({
         </div>
       </form>
 
-      {/* Published Ads Management List with Quick Edit & Emergency Schedule Switch */}
-      {ownedPromos.length > 0 && (
+      {/* Published Ads Management List (Admin sees all; Merchant sees own only) */}
+      {manageablePromos.length > 0 && (
         <section className="space-y-3 pt-1">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-bold text-[#F8FAFC]">
-              Tus anuncios publicados ({ownedPromos.length})
+              {isSuperAdmin
+                ? `Todos los anuncios publicados (${manageablePromos.length})`
+                : `Tus anuncios publicados (${manageablePromos.length})`}
             </h2>
           </div>
 
           <div className="space-y-3">
-            {ownedPromos.map((promo) => {
+            {manageablePromos.map((promo) => {
               const thumbSrc = resolvePromoImageSrc(
                 promo.imageKey,
                 promo.category
@@ -793,7 +1273,9 @@ export function MerchantView({
                   className={`rounded-[18px] bg-[#1E293B] border p-3.5 space-y-3 transition ${
                     isBeingEdited
                       ? "border-[#FF5A36]"
-                      : "border-[#334155]"
+                      : !promo.isActive
+                        ? "border-[#D97706]/60"
+                        : "border-[#334155]"
                   }`}
                 >
                   <div className="flex items-center gap-3">
@@ -808,9 +1290,20 @@ export function MerchantView({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <CategoryBadge category={promo.category} />
+                        {promo.isFeatured && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF3C7] border border-[#F59E0B] text-[#92400E] text-[10px] font-extrabold">
+                            <Star className="w-3 h-3 fill-[#D97706] text-[#D97706]" />
+                            <span>Destacado</span>
+                          </span>
+                        )}
                         {promo.discountPercent > 0 && (
                           <span className="px-2 py-0.5 rounded-md bg-[#FF5A36] text-white text-[10px] font-extrabold">
                             -{promo.discountPercent}% OFF
+                          </span>
+                        )}
+                        {!promo.isActive && (
+                          <span className="px-2 py-0.5 rounded-md bg-[#FEF3C7] text-[#111827] text-[10px] font-extrabold">
+                            Pausado
                           </span>
                         )}
                       </div>
@@ -820,15 +1313,89 @@ export function MerchantView({
                       <p className="text-xs text-[#CBD5E1] truncate">
                         {promo.offerTitle}
                       </p>
+                      {isSuperAdmin && promo.ownerEmail && (
+                        <p className="text-[11px] font-medium text-[#A5B4FC] truncate">
+                          Cuenta: {promo.ownerEmail}
+                        </p>
+                      )}
                     </div>
+                  </div>
 
+                  {/* Quick Actions: Editar, Pausar/Activar, Destacar (Super Admin), Eliminar */}
+                  <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
                       onClick={() => startEditingPromo(promo)}
-                      className="shrink-0 h-10 px-3 rounded-xl bg-[#283548] hover:bg-[#334155] border border-[#475569] text-xs font-bold text-[#F8FAFC] inline-flex items-center gap-1.5 transition"
+                      className="flex-1 min-w-[80px] h-9 px-3 rounded-xl bg-[#283548] hover:bg-[#334155] border border-[#475569] text-xs font-bold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 transition"
                     >
                       <Pencil className="w-3.5 h-3.5 text-[#FF5A36]" />
                       <span>Editar</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isUpdatingThis}
+                      onClick={async () => {
+                        setUpdatingStatusId(promo.id);
+                        try {
+                          await onTogglePromoActive(promo);
+                        } finally {
+                          setUpdatingStatusId(null);
+                        }
+                      }}
+                      className={`flex-1 min-w-[80px] h-9 px-3 rounded-xl bg-[#0F172A] hover:bg-[#283548] border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
+                        promo.isActive
+                          ? "border-[#D97706]/50 text-[#FBBF24]"
+                          : "border-[#059669]/50 text-[#34D399]"
+                      }`}
+                    >
+                      {promo.isActive ? (
+                        <>
+                          <PauseCircle className="w-3.5 h-3.5" />
+                          <span>Pausar</span>
+                        </>
+                      ) : (
+                        <>
+                          <PlayCircle className="w-3.5 h-3.5" />
+                          <span>Activar</span>
+                        </>
+                      )}
+                    </button>
+
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        disabled={isUpdatingThis}
+                        onClick={async () => {
+                          setUpdatingStatusId(promo.id);
+                          try {
+                            await onTogglePromoFeatured(promo);
+                          } finally {
+                            setUpdatingStatusId(null);
+                          }
+                        }}
+                        className={`h-9 px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 transition ${
+                          promo.isFeatured
+                            ? "bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]"
+                            : "bg-[#0F172A] border-[#F59E0B]/50 text-[#FBBF24] hover:bg-[#283548]"
+                        }`}
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            promo.isFeatured ? "fill-[#D97706] text-[#D97706]" : ""
+                          }`}
+                        />
+                        <span>{promo.isFeatured ? "Destacado" : "Destacar"}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setPromoPendingDelete(promo)}
+                      aria-label={`Eliminar anuncio ${promo.businessName}`}
+                      className="h-9 px-3 rounded-xl bg-[#0F172A] hover:bg-[#7F1D1D]/40 border border-[#F87171]/40 text-[#F87171] inline-flex items-center justify-center transition"
+                    >
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
 
@@ -917,6 +1484,92 @@ export function MerchantView({
                 : "Cargar promociones de ejemplo de Virú"}
             </span>
           </button>
+        </div>
+      )}
+        </>
+      )}
+
+      {/* Delete Promo Confirmation Modal */}
+      {promoPendingDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-[400px] rounded-[22px] bg-[#1E293B] border border-[#334155] p-5 space-y-4 shadow-2xl">
+            <h3 className="text-base font-extrabold text-[#F8FAFC]">
+              Eliminar anuncio
+            </h3>
+            <p className="text-xs text-[#CBD5E1]">
+              ¿Seguro que deseas eliminar &quot;{promoPendingDelete.offerTitle}&quot; de{" "}
+              <span className="font-bold text-white">
+                {promoPendingDelete.businessName}
+              </span>
+              ? Esta acción no se puede deshacer.
+            </p>
+            <div className="flex gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setPromoPendingDelete(null)}
+                className="h-10 px-4 rounded-xl border border-[#334155] text-xs font-bold text-[#CBD5E1] hover:text-white"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = promoPendingDelete;
+                  setPromoPendingDelete(null);
+                  await onDeletePromo(target);
+                }}
+                className="h-10 px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-xs font-bold text-white"
+              >
+                Eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Authorized Merchant Confirmation Modal */}
+      {merchantPendingDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-[400px] rounded-[22px] bg-[#1E293B] border border-[#334155] p-5 space-y-4 shadow-2xl">
+            <h3 className="text-base font-extrabold text-[#F8FAFC]">
+              Quitar autorización
+            </h3>
+            <p className="text-xs text-[#CBD5E1]">
+              ¿Deseas quitar el acceso de comercio a{" "}
+              <span className="font-bold text-white">
+                {merchantPendingDelete.email}
+              </span>
+              ? No podrá publicar ni editar promociones.
+            </p>
+            <div className="flex gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setMerchantPendingDelete(null)}
+                className="h-10 px-4 rounded-xl border border-[#334155] text-xs font-bold text-[#CBD5E1] hover:text-white"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = merchantPendingDelete;
+                  setMerchantPendingDelete(null);
+                  await onRemoveAuthorizedMerchant(target);
+                }}
+                className="h-10 px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-xs font-bold text-white"
+              >
+                Quitar acceso
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1032,6 +1685,99 @@ export function MerchantView({
                 <span>Canjear en Caja</span>
               )}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Freemium Upgrade / VIP Benefits Modal */}
+      {upgradeModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-[440px] rounded-[26px] bg-[#1E293B] border border-[#334155] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FEF3C7] border border-[#F59E0B] text-[#92400E] text-xs font-extrabold">
+                <Star className="w-3.5 h-3.5 fill-[#D97706] text-[#D97706]" />
+                <span>Virú Business VIP</span>
+              </span>
+              <button
+                type="button"
+                onClick={onCloseUpgradeModal}
+                aria-label="Cerrar modal"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[#CBD5E1] hover:bg-[#283548]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-center space-y-1.5">
+              <h2 className="text-xl font-extrabold text-[#F8FAFC]">
+                {metrics.activePromosCount >= 1
+                  ? "Alcanzaste tu límite de 1 anuncio activo gratis"
+                  : "Impulsa tu negocio al máximo en Virú"}
+              </h2>
+              <p className="text-xs text-[#CBD5E1]">
+                Activa tu cuenta VIP y aparece primero frente a miles de vecinos
+                en Virú que buscan ofertas hoy.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="rounded-2xl bg-[#0F172A]/85 border border-[#334155] p-3 flex items-start gap-3">
+                <Store className="w-5 h-5 text-[#FF5A36] shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs font-bold text-[#F8FAFC]">
+                    Anuncios ilimitados
+                  </p>
+                  <p className="text-[11px] text-[#CBD5E1] mt-0.5">
+                    Publica todas tus promociones del día, combos y eventos sin
+                    límite de cupos.
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-2xl bg-[#0F172A]/85 border border-[#334155] p-3 flex items-start gap-3">
+                <Star className="w-5 h-5 text-[#FBBF24] shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs font-bold text-[#F8FAFC]">
+                    Insignia dorada Destacado
+                  </p>
+                  <p className="text-[11px] text-[#CBD5E1] mt-0.5">
+                    Posiciona tu oferta en los primeros lugares del feed de
+                    Explorar.
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-2xl bg-[#0F172A]/85 border border-[#334155] p-3 flex items-start gap-3">
+                <Ticket className="w-5 h-5 text-[#FF5A36] shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs font-bold text-[#F8FAFC]">
+                    Cupones QR y contacto directo
+                  </p>
+                  <p className="text-[11px] text-[#CBD5E1] mt-0.5">
+                    Recibe clientes directo a tu WhatsApp sin comisiones por
+                    venta.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                onCloseUpgradeModal();
+                handleRequestActivationWhatsapp();
+              }}
+              className="w-full h-12 rounded-[14px] bg-[#16A34A] hover:bg-[#15803D] text-white font-bold text-sm inline-flex items-center justify-center gap-2 shadow-lg transition"
+            >
+              <MessageCircle className="w-5 h-5" />
+              <span>Solicitar activación por WhatsApp</span>
+            </button>
+
+            <p className="text-[11px] text-center text-[#94A3B8]">
+              Atención comercial oficial: {adminContactWhatsapp}
+            </p>
           </div>
         </div>
       )}

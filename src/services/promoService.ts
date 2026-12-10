@@ -1,12 +1,14 @@
 import {
   Timestamp,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
   increment,
   limit,
   onSnapshot,
+  or,
   query,
   serverTimestamp,
   setDoc,
@@ -19,10 +21,15 @@ import { db } from "../firebase";
 import { VIRU_CENTER_COORDS, VIRU_SAMPLE_PROMOS } from "../data/seedData";
 import {
   CATEGORY_META,
+  DEFAULT_ADMIN_WHATSAPP,
   evaluateBusinessSchedule,
+  isSuperAdminEmail,
+  isValidEmailFormat,
+  normalizeEmail,
   parseManualOpenStatus,
   parsePromoCategory,
   sanitizeTimeHHmm,
+  type AuthorizedMerchant,
   type BusinessPromo,
   type Coupon,
   type CouponRedeemResult,
@@ -32,6 +39,9 @@ import {
 
 const COLLECTION_PROMOCIONES = "promociones";
 const COLLECTION_CUPONES = "cupones";
+const COLLECTION_AUTHORIZED_MERCHANTS = "comercios_autorizados";
+const COLLECTION_CONFIG = "configuracion";
+const DOC_PLATFORM_CONFIG = "plataforma";
 
 function toMillis(ts: unknown, fallback = Date.now()): number {
   if (ts instanceof Timestamp) {
@@ -54,12 +64,19 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
 function mapDocToPromo(
   id: string,
   data: Record<string, unknown>,
-  currentUid: string
+  currentUid: string,
+  currentEmail = ""
 ): BusinessPromo {
   const category = parsePromoCategory(data.categoria);
   const validHours = clampInt(data.vigenciaHoras, 1, 168, 12);
   const createdAtMillis = toMillis(data.fechaCreacion, Date.now());
   const ownerId = typeof data.ownerId === "string" ? data.ownerId : "";
+  const ownerEmail =
+    typeof data.ownerEmail === "string" ? normalizeEmail(data.ownerEmail) : "";
+  const normUserEmail = normalizeEmail(currentEmail);
+  const isOwner =
+    (ownerEmail && normUserEmail && ownerEmail === normUserEmail) ||
+    (Boolean(currentUid) && ownerId === currentUid);
   const openTime = sanitizeTimeHHmm(data.horaApertura, "08:00");
   const closeTime = sanitizeTimeHHmm(data.horaCierre, "22:00");
   const is24Hours = data.es24Horas === true;
@@ -74,6 +91,7 @@ function mapDocToPromo(
   return {
     id,
     ownerId,
+    ownerEmail,
     businessName: typeof data.negocio === "string" ? data.negocio : "Comercio Virú",
     subcategory: typeof data.subcategoria === "string" ? data.subcategoria : "",
     neighborhood: typeof data.zona === "string" ? data.zona : "Virú Centro",
@@ -118,8 +136,19 @@ function mapDocToPromo(
       typeof data.cuponesCanjeados === "number"
         ? Math.max(0, Math.round(data.cuponesCanjeados))
         : 0,
-    isMerchantCreated: Boolean(currentUid) && ownerId === currentUid,
+    isActive: data.activo !== false,
+    isMerchantCreated: Boolean(isOwner),
+    isFeatured: data.destacado === true,
   };
+}
+
+export class FreemiumLimitError extends Error {
+  constructor(
+    message = "Alcanzaste el límite de 1 anuncio activo en el plan gratuito."
+  ) {
+    super(message);
+    this.name = "FreemiumLimitError";
+  }
 }
 
 function mapDocToCoupon(id: string, data: Record<string, unknown>): Coupon {
@@ -169,6 +198,7 @@ function generateUniqueCode(): string {
 
 export function subscribePromos(
   currentUid: string,
+  currentEmail: string,
   onData: (promos: BusinessPromo[]) => void,
   onError: (message: string) => void
 ): Unsubscribe {
@@ -182,12 +212,168 @@ export function subscribePromos(
     { includeMetadataChanges: false },
     (snapshot) => {
       const items = snapshot.docs
-        .map((d) => mapDocToPromo(d.id, d.data({ serverTimestamps: "estimate" }), currentUid))
-        .sort((a, b) => b.createdAtMillis - a.createdAtMillis);
+        .map((d) =>
+          mapDocToPromo(
+            d.id,
+            d.data({ serverTimestamps: "estimate" }),
+            currentUid,
+            currentEmail
+          )
+        )
+        .sort(
+          (a, b) =>
+            Number(b.isFeatured) - Number(a.isFeatured) ||
+            b.createdAtMillis - a.createdAtMillis
+        );
       onData(items);
     },
     (error) => {
       onError(error.message || "No se pudieron sincronizar las promociones.");
+    }
+  );
+}
+
+export function subscribeManageablePromos(
+  isAdmin: boolean,
+  currentUid: string,
+  currentEmail: string,
+  onData: (promos: BusinessPromo[]) => void,
+  onError: (message: string) => void
+): Unsubscribe {
+  if (!currentUid) {
+    onData([]);
+    return () => undefined;
+  }
+
+  const normEmail = normalizeEmail(currentEmail);
+  const promosRef = collection(db, COLLECTION_PROMOCIONES);
+  const q = isAdmin
+    ? query(promosRef)
+    : normEmail
+      ? query(
+          promosRef,
+          or(where("ownerEmail", "==", normEmail), where("ownerId", "==", currentUid))
+        )
+      : query(promosRef, where("ownerId", "==", currentUid));
+
+  return onSnapshot(
+    q,
+    { includeMetadataChanges: false },
+    (snapshot) => {
+      const items = snapshot.docs
+        .map((d) =>
+          mapDocToPromo(
+            d.id,
+            d.data({ serverTimestamps: "estimate" }),
+            currentUid,
+            normEmail
+          )
+        )
+        .sort(
+          (a, b) =>
+            Number(b.isFeatured) - Number(a.isFeatured) ||
+            b.createdAtMillis - a.createdAtMillis
+        );
+      onData(items);
+    },
+    (error) => {
+      onError(error.message || "No se pudieron cargar los anuncios del comercio.");
+    }
+  );
+}
+
+export function subscribeMerchantAuthorization(
+  userEmail: string,
+  onData: (record: AuthorizedMerchant | null) => void
+): Unsubscribe {
+  const normEmail = normalizeEmail(userEmail);
+  if (!normEmail) {
+    onData(null);
+    return () => undefined;
+  }
+
+  return onSnapshot(
+    doc(db, COLLECTION_AUTHORIZED_MERCHANTS, normEmail),
+    { includeMetadataChanges: false },
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onData(null);
+        return;
+      }
+      const data = snapshot.data({ serverTimestamps: "estimate" });
+      onData({
+        email: typeof data.email === "string" ? normalizeEmail(data.email) : normEmail,
+        businessName:
+          typeof data.negocioNombre === "string" ? data.negocioNombre : "",
+        isActive: data.activo !== false,
+        addedBy: typeof data.autorizadoPor === "string" ? data.autorizadoPor : "",
+        addedAtMillis: toMillis(data.fechaAutorizacion, Date.now()),
+        expiresAtMillis: data.fechaVencimiento
+          ? toMillis(data.fechaVencimiento)
+          : null,
+      });
+    },
+    () => {
+      onData(null);
+    }
+  );
+}
+
+export function subscribeAuthorizedMerchants(
+  onData: (merchants: AuthorizedMerchant[]) => void,
+  onError: (message: string) => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, COLLECTION_AUTHORIZED_MERCHANTS),
+    { includeMetadataChanges: false },
+    (snapshot) => {
+      const items = snapshot.docs
+        .map((d) => {
+          const data = d.data({ serverTimestamps: "estimate" });
+          return {
+            email: normalizeEmail(
+              typeof data.email === "string" ? data.email : d.id
+            ),
+            businessName:
+              typeof data.negocioNombre === "string" ? data.negocioNombre : "",
+            isActive: data.activo !== false,
+            addedBy:
+              typeof data.autorizadoPor === "string" ? data.autorizadoPor : "",
+            addedAtMillis: toMillis(data.fechaAutorizacion, Date.now()),
+            expiresAtMillis: data.fechaVencimiento
+              ? toMillis(data.fechaVencimiento)
+              : null,
+          };
+        })
+        .sort((a, b) => b.addedAtMillis - a.addedAtMillis);
+      onData(items);
+    },
+    (error) => {
+      onError(error.message || "No se pudieron cargar los comercios autorizados.");
+    }
+  );
+}
+
+export function subscribeAdminContactWhatsapp(
+  onData: (phone: string) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, COLLECTION_CONFIG, DOC_PLATFORM_CONFIG),
+    { includeMetadataChanges: false },
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onData(DEFAULT_ADMIN_WHATSAPP);
+        return;
+      }
+      const phone = snapshot.data()?.whatsappContacto;
+      onData(
+        typeof phone === "string" && phone.trim().length >= 6
+          ? phone.trim()
+          : DEFAULT_ADMIN_WHATSAPP
+      );
+    },
+    () => {
+      onData(DEFAULT_ADMIN_WHATSAPP);
     }
   );
 }
@@ -222,10 +408,55 @@ export function subscribeUserCoupons(
   );
 }
 
+async function hasUnlimitedPromoEntitlement(
+  userEmail: string
+): Promise<boolean> {
+  if (isSuperAdminEmail(userEmail)) return true;
+  const normEmail = normalizeEmail(userEmail);
+  if (!normEmail) return false;
+  try {
+    const snap = await getDoc(doc(db, COLLECTION_AUTHORIZED_MERCHANTS, normEmail));
+    if (!snap.exists()) return false;
+    const data = snap.data();
+    const isActive = data.activo !== false;
+    if (!isActive) return false;
+    if (data.fechaVencimiento) {
+      return toMillis(data.fechaVencimiento) > Date.now();
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureCanActivateAnotherPromo(
+  uid: string,
+  userEmail: string
+): Promise<void> {
+  if (await hasUnlimitedPromoEntitlement(userEmail)) return;
+  const normEmail = normalizeEmail(userEmail);
+  const promosRef = collection(db, COLLECTION_PROMOCIONES);
+  const q = normEmail
+    ? query(
+        promosRef,
+        or(where("ownerEmail", "==", normEmail), where("ownerId", "==", uid))
+      )
+    : query(promosRef, where("ownerId", "==", uid));
+  const snap = await getDocs(q);
+  const activeCount = snap.docs.filter(
+    (d) => d.data().activo !== false
+  ).length;
+  if (activeCount >= 1) {
+    throw new FreemiumLimitError();
+  }
+}
+
 export async function publishPromo(
   uid: string,
+  userEmail: string,
   input: PublishPromoInput
 ): Promise<BusinessPromo> {
+  const normEmail = normalizeEmail(userEmail);
   const cleanName = input.businessName.trim().slice(0, 100);
   const cleanTitle = input.offerTitle.trim().slice(0, 140);
   const cleanDesc = (
@@ -243,6 +474,8 @@ export async function publishPromo(
   if (cleanWhatsapp.length < 6) {
     throw new Error("Ingresa un WhatsApp válido (mín. 6 caracteres).");
   }
+
+  await ensureCanActivateAnotherPromo(uid, normEmail);
 
   const jitterLat = VIRU_CENTER_COORDS.lat + (Math.random() * 0.006 - 0.003);
   const jitterLng = VIRU_CENTER_COORDS.lng + (Math.random() * 0.006 - 0.003);
@@ -266,6 +499,7 @@ export async function publishPromo(
   const docRef = doc(collection(db, COLLECTION_PROMOCIONES));
   const payload = {
     ownerId: uid,
+    ownerEmail: normEmail,
     negocio: cleanName,
     subcategoria: `${CATEGORY_META[input.category].shortBadge} · Comercio de Virú`,
     zona: "Virú Centro",
@@ -285,6 +519,7 @@ export async function publishPromo(
     cuponesReclamados: 0,
     cuponesCanjeados: 0,
     activo: true,
+    destacado: false,
     abiertoAhora: schedule.isOpen,
     horaApertura: safeOpen,
     horaCierre: safeClose,
@@ -299,6 +534,7 @@ export async function publishPromo(
   return {
     id: docRef.id,
     ownerId: uid,
+    ownerEmail: normEmail,
     businessName: cleanName,
     subcategory: payload.subcategoria,
     neighborhood: payload.zona,
@@ -324,7 +560,9 @@ export async function publishPromo(
     whatsappClicks: 0,
     couponsClaimed: 0,
     couponsRedeemed: 0,
+    isActive: true,
     isMerchantCreated: true,
+    isFeatured: false,
   };
 }
 
@@ -396,7 +634,123 @@ export async function updatePromoManualStatus(
   });
 }
 
-export async function loadSampleViruPromos(uid: string): Promise<number> {
+export async function setPromoActiveState(
+  promoId: string,
+  active: boolean,
+  uid = "",
+  userEmail = ""
+): Promise<void> {
+  if (active && (uid || userEmail)) {
+    await ensureCanActivateAnotherPromo(uid, userEmail);
+  }
+  await updateDoc(doc(db, COLLECTION_PROMOCIONES, promoId), {
+    activo: active,
+  });
+}
+
+export async function setPromoFeaturedState(
+  adminEmail: string,
+  promoId: string,
+  featured: boolean
+): Promise<void> {
+  if (!isSuperAdminEmail(adminEmail)) {
+    throw new Error("Solo el Súper Administrador puede destacar anuncios.");
+  }
+  await updateDoc(doc(db, COLLECTION_PROMOCIONES, promoId), {
+    destacado: featured,
+  });
+}
+
+export async function deletePromo(promoId: string): Promise<void> {
+  await deleteDoc(doc(db, COLLECTION_PROMOCIONES, promoId));
+}
+
+export async function authorizeMerchantEmail(
+  adminEmail: string,
+  email: string,
+  businessName: string,
+  expiresAtMillis: number | null = null
+): Promise<void> {
+  if (!isSuperAdminEmail(adminEmail)) {
+    throw new Error("Solo el Súper Administrador puede autorizar comercios.");
+  }
+  const normalized = normalizeEmail(email);
+  if (!isValidEmailFormat(normalized)) {
+    throw new Error("Ingresa un correo electrónico válido.");
+  }
+  const normAdmin = normalizeEmail(adminEmail);
+  const cleanBusiness = businessName.trim().slice(0, 100);
+  const expiryValue =
+    expiresAtMillis !== null ? Timestamp.fromMillis(expiresAtMillis) : null;
+  const docRef = doc(db, COLLECTION_AUTHORIZED_MERCHANTS, normalized);
+  const existing = await getDoc(docRef);
+  if (existing.exists()) {
+    await updateDoc(docRef, {
+      negocioNombre: cleanBusiness,
+      activo: true,
+      autorizadoPor: normAdmin,
+      fechaVencimiento: expiryValue,
+    });
+  } else {
+    await setDoc(docRef, {
+      email: normalized,
+      negocioNombre: cleanBusiness,
+      activo: true,
+      autorizadoPor: normAdmin,
+      fechaAutorizacion: serverTimestamp(),
+      fechaVencimiento: expiryValue,
+    });
+  }
+}
+
+export async function setAuthorizedMerchantActive(
+  adminEmail: string,
+  email: string,
+  active: boolean
+): Promise<void> {
+  if (!isSuperAdminEmail(adminEmail)) {
+    throw new Error("Solo el Súper Administrador puede modificar comercios.");
+  }
+  const normalized = normalizeEmail(email);
+  await updateDoc(doc(db, COLLECTION_AUTHORIZED_MERCHANTS, normalized), {
+    activo: active,
+    autorizadoPor: normalizeEmail(adminEmail),
+  });
+}
+
+export async function removeAuthorizedMerchant(
+  adminEmail: string,
+  email: string
+): Promise<void> {
+  if (!isSuperAdminEmail(adminEmail)) {
+    throw new Error("Solo el Súper Administrador puede eliminar comercios.");
+  }
+  const normalized = normalizeEmail(email);
+  await deleteDoc(doc(db, COLLECTION_AUTHORIZED_MERCHANTS, normalized));
+}
+
+export async function updateAdminContactWhatsapp(
+  adminEmail: string,
+  phone: string
+): Promise<void> {
+  if (!isSuperAdminEmail(adminEmail)) {
+    throw new Error("Solo el Súper Administrador puede cambiar el WhatsApp de contacto.");
+  }
+  const cleanPhone = phone.trim().slice(0, 30);
+  if (cleanPhone.length < 6) {
+    throw new Error("Ingresa un número de WhatsApp válido (mín. 6 caracteres).");
+  }
+  await setDoc(doc(db, COLLECTION_CONFIG, DOC_PLATFORM_CONFIG), {
+    whatsappContacto: cleanPhone,
+    actualizadoPor: normalizeEmail(adminEmail),
+  });
+}
+
+export async function loadSampleViruPromos(
+  uid: string,
+  userEmail: string
+): Promise<number> {
+  const normEmail = normalizeEmail(userEmail);
   const batch = writeBatch(db);
   for (const sample of VIRU_SAMPLE_PROMOS) {
     const docRef = doc(collection(db, COLLECTION_PROMOCIONES));
@@ -408,6 +762,7 @@ export async function loadSampleViruPromos(uid: string): Promise<number> {
     );
     batch.set(docRef, {
       ownerId: uid,
+      ownerEmail: normEmail,
       negocio: sample.businessName,
       subcategoria: sample.subcategory,
       zona: sample.neighborhood,
@@ -513,7 +868,8 @@ export async function claimCoupon(uid: string, promoId: string): Promise<Coupon>
 
 export async function redeemCouponByCode(
   uid: string,
-  rawCode: string
+  rawCode: string,
+  isAdmin = false
 ): Promise<CouponRedeemResult> {
   const normalized = rawCode.trim().toUpperCase();
   if (!normalized) return { status: "not_found", code: "" };
@@ -523,15 +879,24 @@ export async function redeemCouponByCode(
       ? normalized.split("|")[1] || normalized
       : normalized;
 
-  const ownerQuery = query(
-    collection(db, COLLECTION_CUPONES),
-    where("promoOwnerId", "==", uid),
-    where("codigoUnico", "==", extractedCode),
-    limit(1)
-  );
-  let matchSnap = await getDocs(ownerQuery);
+  let matchSnap = isAdmin
+    ? await getDocs(
+        query(
+          collection(db, COLLECTION_CUPONES),
+          where("codigoUnico", "==", extractedCode),
+          limit(1)
+        )
+      )
+    : await getDocs(
+        query(
+          collection(db, COLLECTION_CUPONES),
+          where("promoOwnerId", "==", uid),
+          where("codigoUnico", "==", extractedCode),
+          limit(1)
+        )
+      );
 
-  if (matchSnap.empty) {
+  if (matchSnap.empty && !isAdmin) {
     const userQuery = query(
       collection(db, COLLECTION_CUPONES),
       where("userId", "==", uid),

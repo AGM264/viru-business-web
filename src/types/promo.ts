@@ -56,9 +56,125 @@ export interface ScheduleStatus {
   badgeLabel: string;
 }
 
+export const SUPER_ADMIN_EMAIL = "tvacila@gmail.com";
+export const DEFAULT_ADMIN_WHATSAPP = "+51907487029";
+
+export function buildActivationWhatsappUrl(
+  phone: string = DEFAULT_ADMIN_WHATSAPP
+): string {
+  const digits = phone.replace(/\D/g, "") || "51907487029";
+  return `https://wa.me/${digits}?text=Hola%2C%20tengo%20un%20negocio%20en%20Vir%C3%BA%20y%20quiero%20activar%20mi%20cuenta%20en%20Vir%C3%BA%20Business`;
+}
+
+export type MerchantAccessRole =
+  | "loading"
+  | "super_admin"
+  | "authorized"
+  | "freemium";
+
+export interface AuthorizedMerchant {
+  email: string;
+  businessName: string;
+  isActive: boolean;
+  addedBy: string;
+  addedAtMillis: number;
+  expiresAtMillis: number | null;
+}
+
+export function isMerchantExpired(
+  merchant: AuthorizedMerchant,
+  nowMillis: number = Date.now()
+): boolean {
+  return (
+    merchant.expiresAtMillis !== null && merchant.expiresAtMillis <= nowMillis
+  );
+}
+
+export function isMerchantEntitledNow(
+  merchant: AuthorizedMerchant | null | undefined,
+  nowMillis: number = Date.now()
+): boolean {
+  return Boolean(
+    merchant && merchant.isActive && !isMerchantExpired(merchant, nowMillis)
+  );
+}
+
+export function formatExpiryDateShort(expiresAtMillis: number | null): string {
+  if (expiresAtMillis === null) return "Sin vencimiento";
+  try {
+    return new Intl.DateTimeFormat("es-PE", {
+      timeZone: "America/Lima",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    }).format(new Date(expiresAtMillis));
+  } catch {
+    const d = new Date(expiresAtMillis);
+    const dd = String(d.getDate()).padStart(2, "0");
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const yyyy = d.getFullYear();
+    return `${dd}/${mm}/${yyyy}`;
+  }
+}
+
+export function defaultVipExpiryIsoDate(daysAhead = 30): string {
+  const target = new Date(Date.now() + daysAhead * 86_400_000);
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Lima",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(target);
+    const y = parts.find((p) => p.type === "year")?.value ?? "";
+    const m = parts.find((p) => p.type === "month")?.value ?? "";
+    const d = parts.find((p) => p.type === "day")?.value ?? "";
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fallback below
+  }
+  return target.toISOString().slice(0, 10);
+}
+
+export function parseIsoDateToEndOfDayMillis(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return null;
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10);
+  const day = Number.parseInt(match[3], 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  // America/Lima is fixed UTC-5 year-round; 23:59:59.999 Lima = 04:59:59.999 UTC next day.
+  return Date.UTC(year, month - 1, day, 28, 59, 59, 999);
+}
+
+export function normalizeEmail(raw: string | null | undefined): string {
+  return (raw ?? "").trim().toLowerCase();
+}
+
+export function isSuperAdminEmail(raw: string | null | undefined): boolean {
+  return normalizeEmail(raw) === SUPER_ADMIN_EMAIL;
+}
+
+export function isValidEmailFormat(raw: string): boolean {
+  const email = normalizeEmail(raw);
+  const atIndex = email.indexOf("@");
+  const dotIndex = email.lastIndexOf(".");
+  return (
+    email.length >= 5 &&
+    !email.includes(" ") &&
+    !email.includes("/") &&
+    atIndex > 0 &&
+    dotIndex > atIndex + 1 &&
+    dotIndex < email.length - 1
+  );
+}
+
 export interface BusinessPromo {
   id: string;
   ownerId: string;
+  ownerEmail: string;
   businessName: string;
   subcategory: string;
   neighborhood: string;
@@ -84,7 +200,22 @@ export interface BusinessPromo {
   whatsappClicks: number;
   couponsClaimed: number;
   couponsRedeemed: number;
+  isActive: boolean;
   isMerchantCreated: boolean;
+  isFeatured: boolean;
+}
+
+export function isPromoOwnedBy(
+  promo: BusinessPromo,
+  uid?: string | null,
+  email?: string | null
+): boolean {
+  const normUserEmail = normalizeEmail(email);
+  const normPromoEmail = normalizeEmail(promo.ownerEmail);
+  if (normPromoEmail && normUserEmail) {
+    return normPromoEmail === normUserEmail;
+  }
+  return Boolean(uid) && promo.ownerId === uid;
 }
 
 export interface Coupon {

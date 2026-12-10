@@ -8,25 +8,43 @@ import { MyCouponsView } from "./components/MyCouponsView";
 import { OnDemandAuthDialog } from "./components/OnDemandAuthDialog";
 import { auth } from "./firebase";
 import {
+  FreemiumLimitError,
+  authorizeMerchantEmail,
   claimCoupon,
+  deletePromo,
   loadSampleViruPromos,
   publishPromo,
   redeemCouponByCode,
+  removeAuthorizedMerchant,
+  setAuthorizedMerchantActive,
+  setPromoActiveState,
+  setPromoFeaturedState,
+  subscribeAdminContactWhatsapp,
+  subscribeAuthorizedMerchants,
+  subscribeManageablePromos,
+  subscribeMerchantAuthorization,
   subscribePromos,
   subscribeUserCoupons,
   trackPromoView,
   trackWhatsappClick,
+  updateAdminContactWhatsapp,
   updatePromo,
   updatePromoManualStatus,
 } from "./services/promoService";
 import {
+  DEFAULT_ADMIN_WHATSAPP,
   evaluateBusinessSchedule,
   getPeruMinutesOfDay,
+  isMerchantEntitledNow,
+  isPromoOwnedBy,
+  isSuperAdminEmail,
   type AppTab,
+  type AuthorizedMerchant,
   type BusinessPromo,
   type Coupon,
   type CouponFilterTab,
   type ManualOpenStatus,
+  type MerchantAccessRole,
   type MerchantMetrics,
   type PromoCategory,
   type PublishPromoInput,
@@ -44,8 +62,18 @@ export function App() {
   const [isLoadingPromos, setIsLoadingPromos] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
 
-  // User-scoped real-time coupons
+  // User-scoped real-time coupons & role access state
   const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [merchantAuthRecord, setMerchantAuthRecord] =
+    useState<AuthorizedMerchant | null>(null);
+  const [merchantAuthLoading, setMerchantAuthLoading] = useState(false);
+  const [manageablePromos, setManageablePromos] = useState<BusinessPromo[]>([]);
+  const [authorizedMerchants, setAuthorizedMerchants] = useState<
+    AuthorizedMerchant[]
+  >([]);
+  const [adminContactWhatsapp, setAdminContactWhatsapp] = useState<string>(
+    DEFAULT_ADMIN_WHATSAPP
+  );
 
   // Explore filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -64,8 +92,9 @@ export function App() {
   const [couponFilter, setCouponFilter] = useState<CouponFilterTab>("active");
   const [activeQrCoupon, setActiveQrCoupon] = useState<Coupon | null>(null);
 
-  // On-demand auth modal state (for Obtener Cupón / Entrar)
+  // On-demand auth modal state (for Obtener Cupón / Entrar) & Freemium upgrade modal
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
   const [pendingClaimPromo, setPendingClaimPromo] =
     useState<BusinessPromo | null>(null);
 
@@ -122,6 +151,7 @@ export function App() {
     setIsLoadingPromos(true);
     const unsubscribe = subscribePromos(
       user?.uid ?? "",
+      user?.email ?? "",
       (items) => {
         setPromos(items);
         setStreamError(null);
@@ -133,7 +163,7 @@ export function App() {
       }
     );
     return () => unsubscribe();
-  }, [user?.uid]);
+  }, [user?.uid, user?.email]);
 
   // Subscribe to signed-in user's coupons
   useEffect(() => {
@@ -148,6 +178,68 @@ export function App() {
     );
     return () => unsubscribe();
   }, [user?.uid]);
+
+  const userIsAdmin = isSuperAdminEmail(user?.email);
+
+  // Subscribe to current user's merchant authorization doc & platform WhatsApp contact
+  useEffect(() => {
+    if (!user?.uid) {
+      setMerchantAuthRecord(null);
+      setMerchantAuthLoading(false);
+      setAdminContactWhatsapp(DEFAULT_ADMIN_WHATSAPP);
+      return;
+    }
+
+    const unsubWhatsapp = subscribeAdminContactWhatsapp((phone) => {
+      setAdminContactWhatsapp(phone);
+    });
+
+    if (userIsAdmin || !user.email) {
+      setMerchantAuthRecord(null);
+      setMerchantAuthLoading(false);
+      return () => unsubWhatsapp();
+    }
+
+    setMerchantAuthLoading(true);
+    const unsubAuthDoc = subscribeMerchantAuthorization(user.email, (record) => {
+      setMerchantAuthRecord(record);
+      setMerchantAuthLoading(false);
+    });
+
+    return () => {
+      unsubWhatsapp();
+      unsubAuthDoc();
+    };
+  }, [user?.uid, user?.email, userIsAdmin]);
+
+  // Subscribe to manageable promos (all for Super Admin; strictly own promos for merchants)
+  useEffect(() => {
+    if (!user?.uid) {
+      setManageablePromos([]);
+      return;
+    }
+    const unsubscribe = subscribeManageablePromos(
+      userIsAdmin,
+      user.uid,
+      user.email ?? "",
+      (items) => setManageablePromos(items),
+      () => setManageablePromos([])
+    );
+    return () => unsubscribe();
+  }, [user?.uid, user?.email, userIsAdmin]);
+
+  // Subscribe to comercios_autorizados directory (Super Admin only)
+  useEffect(() => {
+    if (!user?.uid || !userIsAdmin) {
+      setAuthorizedMerchants([]);
+      return;
+    }
+    const unsubscribe = subscribeAuthorizedMerchants(
+      (items) => setAuthorizedMerchants(items),
+      () => setAuthorizedMerchants([])
+    );
+    return () => unsubscribe();
+  }, [user?.uid, userIsAdmin]);
 
   const livePromos = useMemo(() => {
     return promos.map((p) => {
@@ -191,22 +283,49 @@ export function App() {
     [activeCoupons]
   );
 
+  const accessRole: MerchantAccessRole = useMemo(() => {
+    if (!user) return "freemium";
+    if (userIsAdmin) return "super_admin";
+    if (merchantAuthLoading) return "loading";
+    if (isMerchantEntitledNow(merchantAuthRecord)) return "authorized";
+    return "freemium";
+  }, [user, userIsAdmin, merchantAuthLoading, merchantAuthRecord]);
+
+  const isolatedManageablePromos = useMemo(() => {
+    if (!user) return [];
+    const base = userIsAdmin
+      ? manageablePromos
+      : manageablePromos.filter((p) => isPromoOwnedBy(p, user.uid, user.email));
+    return base.map((p) => {
+      const liveOpen = evaluateBusinessSchedule(
+        p.openTime,
+        p.closeTime,
+        p.is24Hours,
+        p.manualStatus,
+        peruMinutes
+      ).isOpen;
+      return p.isOpenNow === liveOpen ? p : { ...p, isOpenNow: liveOpen };
+    });
+  }, [manageablePromos, user, userIsAdmin, peruMinutes]);
+
   const merchantMetrics: MerchantMetrics = useMemo(() => {
-    const owned = user?.uid
-      ? promos.filter((p) => p.ownerId === user.uid)
-      : [];
-    const source = owned.length > 0 ? owned : promos;
     return {
-      totalViews: source.reduce((sum, p) => sum + p.viewsCount, 0),
-      totalWhatsappClicks: source.reduce((sum, p) => sum + p.whatsappClicks, 0),
-      totalCouponsClaimed: source.reduce((sum, p) => sum + p.couponsClaimed, 0),
-      totalCouponsRedeemed: source.reduce(
+      totalViews: isolatedManageablePromos.reduce((sum, p) => sum + p.viewsCount, 0),
+      totalWhatsappClicks: isolatedManageablePromos.reduce(
+        (sum, p) => sum + p.whatsappClicks,
+        0
+      ),
+      totalCouponsClaimed: isolatedManageablePromos.reduce(
+        (sum, p) => sum + p.couponsClaimed,
+        0
+      ),
+      totalCouponsRedeemed: isolatedManageablePromos.reduce(
         (sum, p) => sum + p.couponsRedeemed,
         0
       ),
-      activePromosCount: source.length,
+      activePromosCount: isolatedManageablePromos.filter((p) => p.isActive).length,
     };
-  }, [promos, user?.uid]);
+  }, [isolatedManageablePromos]);
 
   function handleClaimOrOpenCoupon(promoId: string) {
     if (!user) {
@@ -240,16 +359,25 @@ export function App() {
     showToast("Sesión cerrada correctamente.");
   }
 
-  async function handlePublishPromo(input: PublishPromoInput) {
+  async function handlePublishPromo(input: PublishPromoInput): Promise<boolean> {
     if (!user) throw new Error("Inicia sesión con Google para publicar.");
-    const created = await publishPromo(user.uid, input);
-    setSelectedCategory(null);
-    setOnlyOpenNow(false);
-    setSearchQuery("");
-    setSelectedTab("explore");
-    showToast(
-      `¡Anuncio publicado en la nube! ${created.businessName} ya está en Explorar.`
-    );
+    try {
+      const created = await publishPromo(user.uid, user.email ?? "", input);
+      setSelectedCategory(null);
+      setOnlyOpenNow(false);
+      setSearchQuery("");
+      setSelectedTab("explore");
+      showToast(
+        `¡Anuncio publicado en la nube! ${created.businessName} ya está en Explorar.`
+      );
+      return true;
+    } catch (err) {
+      if (err instanceof FreemiumLimitError) {
+        setUpgradeModalOpen(true);
+        return false;
+      }
+      throw err;
+    }
   }
 
   async function handleUpdatePromo(promoId: string, input: PublishPromoInput) {
@@ -284,10 +412,59 @@ export function App() {
     }
   }
 
+  async function handleTogglePromoActive(promo: BusinessPromo) {
+    if (!user) return;
+    const nextActive = !promo.isActive;
+    try {
+      await setPromoActiveState(
+        promo.id,
+        nextActive,
+        user.uid,
+        user.email ?? ""
+      );
+      showToast(
+        nextActive
+          ? `${promo.businessName} reactivado y visible en Explorar.`
+          : `${promo.businessName} pausado (oculto de Explorar).`
+      );
+    } catch (err) {
+      if (err instanceof FreemiumLimitError) {
+        setUpgradeModalOpen(true);
+        return;
+      }
+      showToast("No tienes permiso para pausar o activar este anuncio.");
+    }
+  }
+
+  async function handleTogglePromoFeatured(promo: BusinessPromo) {
+    if (!user?.email) return;
+    const nextFeatured = !promo.isFeatured;
+    try {
+      await setPromoFeaturedState(user.email, promo.id, nextFeatured);
+      showToast(
+        nextFeatured
+          ? `${promo.businessName} marcado como Destacado.`
+          : `${promo.businessName} quitado de Destacados.`
+      );
+    } catch {
+      showToast("No se pudo cambiar el estado Destacado.");
+    }
+  }
+
+  async function handleDeletePromo(promo: BusinessPromo) {
+    if (!user) return;
+    try {
+      await deletePromo(promo.id);
+      showToast(`Anuncio de ${promo.businessName} eliminado.`);
+    } catch {
+      showToast("No se pudo eliminar el anuncio.");
+    }
+  }
+
   async function handleLoadSamplePromos() {
     if (!user) return;
     try {
-      const count = await loadSampleViruPromos(user.uid);
+      const count = await loadSampleViruPromos(user.uid, user.email ?? "");
       showToast(
         `${count} promociones de ejemplo de Virú cargadas en Firestore.`
       );
@@ -298,7 +475,51 @@ export function App() {
 
   async function handleRedeemCode(rawCode: string) {
     if (!user) return { status: "not_found" as const, code: rawCode };
-    return redeemCouponByCode(user.uid, rawCode);
+    return redeemCouponByCode(user.uid, rawCode, userIsAdmin);
+  }
+
+  async function handleAuthorizeMerchant(
+    email: string,
+    businessName: string,
+    expiresAtMillis: number | null
+  ) {
+    if (!user?.email) throw new Error("Sesión inválida.");
+    await authorizeMerchantEmail(user.email, email, businessName, expiresAtMillis);
+    showToast(`Comercio VIP ${email.trim().toLowerCase()} autorizado correctamente.`);
+  }
+
+  async function handleToggleAuthorizedMerchant(merchant: AuthorizedMerchant) {
+    if (!user?.email) return;
+    try {
+      await setAuthorizedMerchantActive(
+        user.email,
+        merchant.email,
+        !merchant.isActive
+      );
+      showToast(
+        merchant.isActive
+          ? `Acceso pausado para ${merchant.email}.`
+          : `Acceso reactivado para ${merchant.email}.`
+      );
+    } catch {
+      showToast("No se pudo actualizar el acceso del comercio.");
+    }
+  }
+
+  async function handleRemoveAuthorizedMerchant(merchant: AuthorizedMerchant) {
+    if (!user?.email) return;
+    try {
+      await removeAuthorizedMerchant(user.email, merchant.email);
+      showToast(`Comercio ${merchant.email} eliminado de la lista.`);
+    } catch {
+      showToast("No se pudo eliminar el comercio.");
+    }
+  }
+
+  async function handleSaveAdminWhatsapp(phone: string) {
+    if (!user?.email) throw new Error("Sesión inválida.");
+    await updateAdminContactWhatsapp(user.email, phone);
+    showToast("Número de contacto de activación actualizado.");
   }
 
   return (
@@ -373,17 +594,32 @@ export function App() {
           {selectedTab === "merchant" && (
             <MerchantView
               user={user}
+              accessRole={accessRole}
+              currentMerchantRecord={merchantAuthRecord}
               promos={livePromos}
+              manageablePromos={isolatedManageablePromos}
+              authorizedMerchants={authorizedMerchants}
+              adminContactWhatsapp={adminContactWhatsapp}
               currentMinutesOfDay={peruMinutes}
               isLoadingPromos={isLoadingPromos}
               metrics={merchantMetrics}
               activeCoupons={activeCoupons}
+              upgradeModalOpen={upgradeModalOpen}
+              onOpenUpgradeModal={() => setUpgradeModalOpen(true)}
+              onCloseUpgradeModal={() => setUpgradeModalOpen(false)}
               onSignOut={() => void handleSignOut()}
               onPublishPromo={handlePublishPromo}
               onUpdatePromo={handleUpdatePromo}
               onUpdateManualStatus={handleUpdateManualStatus}
+              onTogglePromoActive={handleTogglePromoActive}
+              onTogglePromoFeatured={handleTogglePromoFeatured}
+              onDeletePromo={handleDeletePromo}
               onLoadSamplePromos={handleLoadSamplePromos}
               onRedeemCode={handleRedeemCode}
+              onAuthorizeMerchant={handleAuthorizeMerchant}
+              onToggleAuthorizedMerchant={handleToggleAuthorizedMerchant}
+              onRemoveAuthorizedMerchant={handleRemoveAuthorizedMerchant}
+              onSaveAdminWhatsapp={handleSaveAdminWhatsapp}
               onNotify={showToast}
             />
           )}
