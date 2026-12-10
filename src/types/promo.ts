@@ -66,6 +66,18 @@ export function buildActivationWhatsappUrl(
   return `https://wa.me/${digits}?text=Hola%2C%20tengo%20un%20negocio%20en%20Vir%C3%BA%20y%20quiero%20activar%20mi%20cuenta%20en%20Vir%C3%BA%20Business`;
 }
 
+export function buildPlanWhatsappUrl(
+  planName: string,
+  priceLabel: string,
+  phone: string = DEFAULT_ADMIN_WHATSAPP
+): string {
+  const digits = phone.replace(/\D/g, "") || "51907487029";
+  const text = encodeURIComponent(
+    `Hola, quiero contratar el ${planName} de ${priceLabel} en Virú Business`
+  );
+  return `https://wa.me/${digits}?text=${text}`;
+}
+
 export type MerchantAccessRole =
   | "loading"
   | "super_admin"
@@ -198,6 +210,7 @@ export interface BusinessPromo {
   imageKey: string;
   viewsCount: number;
   whatsappClicks: number;
+  directionsClicks: number;
   couponsClaimed: number;
   couponsRedeemed: number;
   isActive: boolean;
@@ -240,6 +253,44 @@ export interface MerchantMetrics {
   totalCouponsClaimed: number;
   totalCouponsRedeemed: number;
   activePromosCount: number;
+  totalDirectionsClicks: number;
+}
+
+export function calculatePromoConversionRate(promo: BusinessPromo): number {
+  if (promo.viewsCount <= 0) return 0;
+  const interactions =
+    promo.whatsappClicks + promo.directionsClicks + promo.couponsClaimed;
+  return (interactions * 100) / promo.viewsCount;
+}
+
+export function formatConversionRate(ratePercent: number): string {
+  return `${Math.max(0, ratePercent).toFixed(1)}%`;
+}
+
+export function buildPromoReportWhatsappText(promo: BusinessPromo): string {
+  const conversion = formatConversionRate(calculatePromoConversionRate(promo));
+  const discountLabel =
+    promo.discountPercent > 0 ? ` (-${promo.discountPercent}% OFF)` : "";
+  return [
+    "*Reporte de Rendimiento - Virú Business*",
+    `Comercio: ${promo.businessName}`,
+    `Oferta: ${promo.offerTitle}${discountLabel}`,
+    "",
+    `• Vistas totales: ${promo.viewsCount}`,
+    `• Clics a WhatsApp: ${promo.whatsappClicks}`,
+    `• Clics en 'Cómo llegar': ${promo.directionsClicks}`,
+    `• Cupones generados: ${promo.couponsClaimed}`,
+    `• Cupones canjeados en caja: ${promo.couponsRedeemed}`,
+    `• Tasa de conversión: ${conversion}`,
+    "",
+    "Virú · Comercios y ofertas locales",
+  ].join("\n");
+}
+
+export function buildPromoReportWhatsappUrl(promo: BusinessPromo): string {
+  return `https://wa.me/?text=${encodeURIComponent(
+    buildPromoReportWhatsappText(promo)
+  )}`;
 }
 
 export interface PublishPromoInput {

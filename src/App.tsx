@@ -25,6 +25,7 @@ import {
   subscribeMerchantAuthorization,
   subscribePromos,
   subscribeUserCoupons,
+  trackDirectionsClick,
   trackPromoView,
   trackWhatsappClick,
   updateAdminContactWhatsapp,
@@ -324,6 +325,10 @@ export function App() {
         0
       ),
       activePromosCount: isolatedManageablePromos.filter((p) => p.isActive).length,
+      totalDirectionsClicks: isolatedManageablePromos.reduce(
+        (sum, p) => sum + p.directionsClicks,
+        0
+      ),
     };
   }, [isolatedManageablePromos]);
 
@@ -347,6 +352,7 @@ export function App() {
   }
 
   function handleDirectionsClick(promo: BusinessPromo) {
+    void trackDirectionsClick(user?.uid, promo.id);
     window.open(
       `https://maps.google.com/?q=${promo.latitude},${promo.longitude}`,
       "_blank",

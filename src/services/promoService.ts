@@ -128,6 +128,10 @@ function mapDocToPromo(
       typeof data.clicsWhatsapp === "number"
         ? Math.max(0, Math.round(data.clicsWhatsapp))
         : 0,
+    directionsClicks:
+      typeof data.clicsComoLlegar === "number"
+        ? Math.max(0, Math.round(data.clicsComoLlegar))
+        : 0,
     couponsClaimed:
       typeof data.cuponesReclamados === "number"
         ? Math.max(0, Math.round(data.cuponesReclamados))
@@ -516,6 +520,7 @@ export async function publishPromo(
     vigenciaHoras: validHours,
     vistas: 0,
     clicsWhatsapp: 0,
+    clicsComoLlegar: 0,
     cuponesReclamados: 0,
     cuponesCanjeados: 0,
     activo: true,
@@ -558,6 +563,7 @@ export async function publishPromo(
     imageKey: cleanImage,
     viewsCount: 0,
     whatsappClicks: 0,
+    directionsClicks: 0,
     couponsClaimed: 0,
     couponsRedeemed: 0,
     isActive: true,
@@ -779,9 +785,11 @@ export async function loadSampleViruPromos(
       vigenciaHoras: sample.validHours,
       vistas: sample.viewsCount,
       clicsWhatsapp: sample.whatsappClicks,
+      clicsComoLlegar: sample.directionsClicks,
       cuponesReclamados: sample.couponsClaimed,
       cuponesCanjeados: sample.couponsRedeemed,
       activo: true,
+      destacado: false,
       abiertoAhora: schedule.isOpen,
       horaApertura: sample.openTime,
       horaCierre: sample.closeTime,
@@ -958,5 +966,15 @@ export async function trackWhatsappClick(
   if (!uid || !promoId) return;
   await updateDoc(doc(db, COLLECTION_PROMOCIONES, promoId), {
     clicsWhatsapp: increment(1),
+  }).catch(() => undefined);
+}
+
+export async function trackDirectionsClick(
+  uid: string | undefined,
+  promoId: string
+): Promise<void> {
+  if (!uid || !promoId) return;
+  await updateDoc(doc(db, COLLECTION_PROMOCIONES, promoId), {
+    clicsComoLlegar: increment(1),
   }).catch(() => undefined);
 }

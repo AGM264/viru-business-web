@@ -5,7 +5,6 @@ import {
   MessageCircle,
   Navigation,
   QrCode,
-  Star,
   Ticket,
 } from "lucide-react";
 import {
@@ -69,10 +68,10 @@ export function PromoCard({
   return (
     <article
       ref={cardRef}
-      className={`rounded-[22px] bg-[#1E293B] border overflow-hidden shadow-lg transition-transform active:scale-[0.99] ${
+      className={`rounded-[22px] bg-[#1E293B] border overflow-hidden transition-transform active:scale-[0.99] ${
         promo.isFeatured
-          ? "border-[#F59E0B] ring-1 ring-[#F59E0B]/40"
-          : "border-[#334155]"
+          ? "border-[#F59E0B] ring-1 ring-[#FF8C00]/60 shadow-[0_0_24px_rgba(245,158,11,0.22)]"
+          : "border-[#334155] shadow-lg"
       }`}
     >
       {/* Flexible uncropped photo header: blurred dark ambient backdrop + full object-contain image */}
@@ -109,18 +108,17 @@ export function PromoCard({
         {/* Top & bottom legibility scrim */}
         <div className="absolute inset-0 z-10 bg-gradient-to-b from-black/45 via-transparent to-black/65 pointer-events-none" />
 
-        {/* Top Row: Optional Discount Pill + Golden Destacado Badge + Open/Closed Status */}
-        <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-between gap-2">
+        {/* Top Row: ⭐ DESTACADO VIP Badge + Optional Discount Pill + Open/Closed Status */}
+        <div className="absolute top-3 inset-x-3 z-20 flex items-start justify-between gap-2">
           <div className="flex items-center gap-1.5 flex-wrap">
+            {promo.isFeatured && (
+              <span className="inline-flex items-center px-2.5 py-1 rounded-[12px] bg-gradient-to-r from-[#FDE047] via-[#F59E0B] to-[#FF7A18] border border-[#FEF08A] text-[#1F1300] text-[11px] font-extrabold tracking-wide uppercase shadow-md">
+                ⭐ DESTACADO
+              </span>
+            )}
             {promo.discountPercent > 0 && (
               <span className="px-3 py-1 rounded-[12px] bg-[#FF5A36] text-white text-xs font-extrabold shadow-md">
                 -{promo.discountPercent}% OFF
-              </span>
-            )}
-            {promo.isFeatured && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[12px] bg-[#FEF3C7] border border-[#F59E0B] text-[#92400E] text-[11px] font-extrabold shadow-md">
-                <Star className="w-3.5 h-3.5 fill-[#D97706] text-[#D97706]" />
-                <span>Destacado</span>
               </span>
             )}
           </div>

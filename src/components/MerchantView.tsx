@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type Rea
 import type { User } from "firebase/auth";
 import {
   AlertCircle,
+  BarChart3,
   Calendar,
   CheckCircle2,
   Clock,
@@ -10,6 +11,7 @@ import {
   Loader2,
   LogOut,
   Mail,
+  MapPin,
   MessageCircle,
   PauseCircle,
   Pencil,
@@ -22,6 +24,7 @@ import {
   Store,
   Ticket,
   Trash2,
+  TrendingUp,
   UserCircle2,
   Users,
   X,
@@ -29,8 +32,12 @@ import {
 import {
   CATEGORY_META,
   buildActivationWhatsappUrl,
+  buildPlanWhatsappUrl,
+  buildPromoReportWhatsappUrl,
+  calculatePromoConversionRate,
   defaultVipExpiryIsoDate,
   evaluateBusinessSchedule,
+  formatConversionRate,
   formatExpiryDateShort,
   isMerchantExpired,
   parseIsoDateToEndOfDayMillis,
@@ -149,6 +156,7 @@ export function MerchantView({
   const [isSavingWhatsapp, setIsSavingWhatsapp] = useState(false);
   const [promoPendingDelete, setPromoPendingDelete] = useState<BusinessPromo | null>(null);
   const [merchantPendingDelete, setMerchantPendingDelete] = useState<AuthorizedMerchant | null>(null);
+  const [reportPromoId, setReportPromoId] = useState<string | null>(null);
 
   useEffect(() => {
     setAdminWhatsappDraft(adminContactWhatsapp);
@@ -1273,9 +1281,11 @@ export function MerchantView({
                   className={`rounded-[18px] bg-[#1E293B] border p-3.5 space-y-3 transition ${
                     isBeingEdited
                       ? "border-[#FF5A36]"
-                      : !promo.isActive
-                        ? "border-[#D97706]/60"
-                        : "border-[#334155]"
+                      : promo.isFeatured
+                        ? "border-[#F59E0B] ring-1 ring-[#FF8C00]/45"
+                        : !promo.isActive
+                          ? "border-[#D97706]/60"
+                          : "border-[#334155]"
                   }`}
                 >
                   <div className="flex items-center gap-3">
@@ -1291,9 +1301,8 @@ export function MerchantView({
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <CategoryBadge category={promo.category} />
                         {promo.isFeatured && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF3C7] border border-[#F59E0B] text-[#92400E] text-[10px] font-extrabold">
-                            <Star className="w-3 h-3 fill-[#D97706] text-[#D97706]" />
-                            <span>Destacado</span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-gradient-to-r from-[#FDE047] via-[#F59E0B] to-[#FF7A18] border border-[#FEF08A] text-[#1F1300] text-[10px] font-extrabold uppercase tracking-wide">
+                            ⭐ DESTACADO
                           </span>
                         )}
                         {promo.discountPercent > 0 && (
@@ -1362,7 +1371,16 @@ export function MerchantView({
                       )}
                     </button>
 
-                    {isSuperAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => setReportPromoId(promo.id)}
+                      className="h-9 px-3 rounded-xl bg-[#0F172A] hover:bg-[#312E81]/40 border border-[#6366F1]/50 text-[#A5B4FC] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5" />
+                      <span>Ver Reporte</span>
+                    </button>
+
+                    {isSuperAdmin ? (
                       <button
                         type="button"
                         disabled={isUpdatingThis}
@@ -1385,8 +1403,21 @@ export function MerchantView({
                             promo.isFeatured ? "fill-[#D97706] text-[#D97706]" : ""
                           }`}
                         />
-                        <span>{promo.isFeatured ? "Destacado" : "Destacar"}</span>
+                        <span>
+                          {promo.isFeatured ? "Quitar destacado" : "Destacar"}
+                        </span>
                       </button>
+                    ) : (
+                      !promo.isFeatured && (
+                        <button
+                          type="button"
+                          onClick={onOpenUpgradeModal}
+                          className="h-9 px-3 rounded-xl bg-[#0F172A] border border-[#F59E0B]/50 text-[#FBBF24] hover:bg-[#283548] text-xs font-bold inline-flex items-center justify-center gap-1 transition"
+                        >
+                          <Star className="w-3.5 h-3.5" />
+                          <span>Destacar</span>
+                        </button>
+                      )
                     )}
 
                     <button
@@ -1486,6 +1517,19 @@ export function MerchantView({
           </button>
         </div>
       )}
+
+      {/* Vitrina de Planes y Precios (Monetización) */}
+      <PricingPlansShowcase
+        isFreemium={isFreemium}
+        isVip={isVip}
+        onSelectPaidPlan={(planName, priceLabel) => {
+          window.open(
+            buildPlanWhatsappUrl(planName, priceLabel, adminContactWhatsapp),
+            "_blank",
+            "noopener"
+          );
+        }}
+      />
         </>
       )}
 
@@ -1689,14 +1733,14 @@ export function MerchantView({
         </div>
       )}
 
-      {/* Freemium Upgrade / VIP Benefits Modal */}
+      {/* Freemium Upgrade / Pricing Plans Modal */}
       {upgradeModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-[440px] rounded-[26px] bg-[#1E293B] border border-[#334155] p-5 space-y-4 shadow-2xl">
+          <div className="w-full max-w-[680px] max-h-[90vh] overflow-y-auto rounded-[26px] bg-[#1E293B] border border-[#334155] p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FEF3C7] border border-[#F59E0B] text-[#92400E] text-xs font-extrabold">
                 <Star className="w-3.5 h-3.5 fill-[#D97706] text-[#D97706]" />
@@ -1719,68 +1763,292 @@ export function MerchantView({
                   : "Impulsa tu negocio al máximo en Virú"}
               </h2>
               <p className="text-xs text-[#CBD5E1]">
-                Activa tu cuenta VIP y aparece primero frente a miles de vecinos
-                en Virú que buscan ofertas hoy.
+                Activa tu cuenta VIP o destaca tu oferta para aparecer primero frente a
+                miles de vecinos en Virú que buscan ofertas hoy.
               </p>
             </div>
 
-            <div className="space-y-2">
-              <div className="rounded-2xl bg-[#0F172A]/85 border border-[#334155] p-3 flex items-start gap-3">
-                <Store className="w-5 h-5 text-[#FF5A36] shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-xs font-bold text-[#F8FAFC]">
-                    Anuncios ilimitados
-                  </p>
-                  <p className="text-[11px] text-[#CBD5E1] mt-0.5">
-                    Publica todas tus promociones del día, combos y eventos sin
-                    límite de cupos.
-                  </p>
-                </div>
-              </div>
-              <div className="rounded-2xl bg-[#0F172A]/85 border border-[#334155] p-3 flex items-start gap-3">
-                <Star className="w-5 h-5 text-[#FBBF24] shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-xs font-bold text-[#F8FAFC]">
-                    Insignia dorada Destacado
-                  </p>
-                  <p className="text-[11px] text-[#CBD5E1] mt-0.5">
-                    Posiciona tu oferta en los primeros lugares del feed de
-                    Explorar.
-                  </p>
-                </div>
-              </div>
-              <div className="rounded-2xl bg-[#0F172A]/85 border border-[#334155] p-3 flex items-start gap-3">
-                <Ticket className="w-5 h-5 text-[#FF5A36] shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-xs font-bold text-[#F8FAFC]">
-                    Cupones QR y contacto directo
-                  </p>
-                  <p className="text-[11px] text-[#CBD5E1] mt-0.5">
-                    Recibe clientes directo a tu WhatsApp sin comisiones por
-                    venta.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
+            <PricingPlansShowcase
+              compact
+              isFreemium={isFreemium}
+              isVip={isVip}
+              onSelectPaidPlan={(planName, priceLabel) => {
                 onCloseUpgradeModal();
-                handleRequestActivationWhatsapp();
+                window.open(
+                  buildPlanWhatsappUrl(planName, priceLabel, adminContactWhatsapp),
+                  "_blank",
+                  "noopener"
+                );
               }}
-              className="w-full h-12 rounded-[14px] bg-[#16A34A] hover:bg-[#15803D] text-white font-bold text-sm inline-flex items-center justify-center gap-2 shadow-lg transition"
-            >
-              <MessageCircle className="w-5 h-5" />
-              <span>Solicitar activación por WhatsApp</span>
-            </button>
+            />
 
-            <p className="text-[11px] text-center text-[#94A3B8]">
-              Atención comercial oficial: {adminContactWhatsapp}
-            </p>
+            <div className="text-center pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  onCloseUpgradeModal();
+                  handleRequestActivationWhatsapp();
+                }}
+                className="text-[11px] font-semibold text-[#94A3B8] hover:text-[#F8FAFC] underline underline-offset-2"
+              >
+                Atención comercial oficial por WhatsApp: {adminContactWhatsapp}
+              </button>
+            </div>
           </div>
         </div>
       )}
+
+      {/* Shareable Promo Analytics Report Modal */}
+      {(() => {
+        const activeReportPromo = reportPromoId
+          ? manageablePromos.find((p) => p.id === reportPromoId) ?? null
+          : null;
+        if (!activeReportPromo) return null;
+        const conversionText = formatConversionRate(
+          calculatePromoConversionRate(activeReportPromo)
+        );
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="w-full max-w-[460px] max-h-[90vh] overflow-y-auto rounded-[26px] bg-[#1E293B] border border-[#334155] p-5 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#312E81] text-[#A5B4FC] flex items-center justify-center shrink-0">
+                    <BarChart3 className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-extrabold text-[#F8FAFC] truncate">
+                      Reporte de Rendimiento
+                    </h2>
+                    <p className="text-xs text-[#CBD5E1] truncate">
+                      {activeReportPromo.businessName}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReportPromoId(null)}
+                  aria-label="Cerrar reporte"
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-[#CBD5E1] hover:bg-[#283548] shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="rounded-2xl bg-[#0F172A]/85 border border-[#334155] p-3.5 space-y-1.5">
+                <p className="text-sm font-bold text-[#F8FAFC]">
+                  {activeReportPromo.offerTitle}
+                </p>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <CategoryBadge category={activeReportPromo.category} />
+                  {activeReportPromo.discountPercent > 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-[#FF5A36] text-white text-[10px] font-extrabold">
+                      -{activeReportPromo.discountPercent}% OFF
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <ReportMetricTile
+                  title="Vistas totales"
+                  value={String(activeReportPromo.viewsCount)}
+                  icon={<Eye className="w-4 h-4 text-[#818CF8]" />}
+                />
+                <ReportMetricTile
+                  title="Clics a WhatsApp"
+                  value={String(activeReportPromo.whatsappClicks)}
+                  icon={<MessageCircle className="w-4 h-4 text-[#4ADE80]" />}
+                />
+                <ReportMetricTile
+                  title="Clics en 'Cómo llegar'"
+                  value={String(activeReportPromo.directionsClicks)}
+                  icon={<MapPin className="w-4 h-4 text-[#60A5FA]" />}
+                />
+                <ReportMetricTile
+                  title="Cupones generados"
+                  value={String(activeReportPromo.couponsClaimed)}
+                  icon={<Ticket className="w-4 h-4 text-[#FBBF24]" />}
+                />
+                <ReportMetricTile
+                  title="Canjeados en caja"
+                  value={String(activeReportPromo.couponsRedeemed)}
+                  icon={<CheckCircle2 className="w-4 h-4 text-[#34D399]" />}
+                />
+                <ReportMetricTile
+                  title="Tasa de conversión"
+                  value={conversionText}
+                  icon={<TrendingUp className="w-4 h-4 text-[#FF5A36]" />}
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  window.open(
+                    buildPromoReportWhatsappUrl(activeReportPromo),
+                    "_blank",
+                    "noopener"
+                  );
+                }}
+                className="w-full h-12 rounded-[14px] bg-[#16A34A] hover:bg-[#15803D] text-white font-bold text-sm inline-flex items-center justify-center gap-2 shadow-lg transition"
+              >
+                <MessageCircle className="w-5 h-5" />
+                <span>Enviar resumen por WhatsApp</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+}
+
+function PricingPlansShowcase({
+  isFreemium,
+  isVip,
+  compact = false,
+  onSelectPaidPlan,
+}: {
+  isFreemium: boolean;
+  isVip: boolean;
+  compact?: boolean;
+  onSelectPaidPlan: (planName: string, priceLabel: string) => void;
+}) {
+  return (
+    <section className="space-y-3 pt-1">
+      {!compact && (
+        <div>
+          <h2 className="text-base font-extrabold text-[#F8FAFC]">
+            Planes y Precios Virú Business
+          </h2>
+          <p className="text-xs text-[#CBD5E1]">
+            Elige el plan ideal para hacer crecer tus ventas en Virú (Soles PEN)
+          </p>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {/* Plan Inicial - S/ 0/mes */}
+        <div className="rounded-[20px] bg-[#0F172A]/85 border border-[#334155] p-4 flex flex-col justify-between gap-3">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-[#F8FAFC]">Plan Inicial</h3>
+              <span className="px-2 py-0.5 rounded-full bg-[#283548] text-[#CBD5E1] text-[10px] font-bold">
+                {isFreemium ? "Actual" : "Base"}
+              </span>
+            </div>
+            <p className="text-2xl font-extrabold text-[#F8FAFC]">S/ 0/mes</p>
+            <ul className="space-y-1.5 text-xs text-[#CBD5E1]">
+              <li className="flex items-start gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#34D399] shrink-0 mt-0.5" />
+                <span>1 anuncio activo</span>
+              </li>
+              <li className="flex items-start gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#34D399] shrink-0 mt-0.5" />
+                <span>Cupones QR básicos</span>
+              </li>
+            </ul>
+          </div>
+          <div className="h-9 rounded-xl border border-[#334155] bg-[#1E293B] text-[#94A3B8] text-xs font-bold flex items-center justify-center">
+            {isFreemium ? "Plan gratuito activo" : "Incluido"}
+          </div>
+        </div>
+
+        {/* Plan Comercio VIP - S/ 30/mes (Más popular) */}
+        <div className="rounded-[20px] bg-gradient-to-b from-[#FF5A36]/20 via-[#1E293B] to-[#0F172A] border-2 border-[#FF5A36] p-4 flex flex-col justify-between gap-3 shadow-lg">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-[#F8FAFC]">
+                Plan Comercio VIP
+              </h3>
+              <span className="px-2 py-0.5 rounded-full bg-[#FF5A36] text-white text-[10px] font-extrabold whitespace-nowrap">
+                {isVip ? "Activo · Popular" : "Más popular"}
+              </span>
+            </div>
+            <p className="text-2xl font-extrabold text-[#FF7A59]">S/ 30/mes</p>
+            <ul className="space-y-1.5 text-xs text-[#E2E8F0]">
+              <li className="flex items-start gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#34D399] shrink-0 mt-0.5" />
+                <span>Anuncios ilimitados</span>
+              </li>
+              <li className="flex items-start gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#34D399] shrink-0 mt-0.5" />
+                <span>Estadísticas detalladas</span>
+              </li>
+              <li className="flex items-start gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#34D399] shrink-0 mt-0.5" />
+                <span>Soporte prioritario</span>
+              </li>
+            </ul>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectPaidPlan("Plan Comercio VIP", "S/ 30/mes")}
+            className="w-full h-10 px-3 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow transition"
+          >
+            <MessageCircle className="w-4 h-4 shrink-0" />
+            <span>Contratar por WhatsApp</span>
+          </button>
+        </div>
+
+        {/* Impulso Destacado - S/ 15/semana */}
+        <div className="rounded-[20px] bg-gradient-to-b from-[#F59E0B]/20 via-[#1E293B] to-[#0F172A] border border-[#F59E0B] p-4 flex flex-col justify-between gap-3">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-[#F8FAFC]">
+                Impulso Destacado
+              </h3>
+              <span className="px-2 py-0.5 rounded-full bg-gradient-to-r from-[#FDE047] via-[#F59E0B] to-[#FF7A18] text-[#1F1300] text-[10px] font-extrabold whitespace-nowrap">
+                ⭐ DESTACADO
+              </span>
+            </div>
+            <p className="text-2xl font-extrabold text-[#FBBF24]">
+              S/ 15/semana
+            </p>
+            <ul className="space-y-1.5 text-xs text-[#E2E8F0]">
+              <li className="flex items-start gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#34D399] shrink-0 mt-0.5" />
+                <span>
+                  Aparición en los primeros lugares con borde dorado y etiqueta
+                  ⭐ DESTACADO
+                </span>
+              </li>
+            </ul>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectPaidPlan("Impulso Destacado", "S/ 15/semana")}
+            className="w-full h-10 px-3 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow transition"
+          >
+            <MessageCircle className="w-4 h-4 shrink-0" />
+            <span>Contratar por WhatsApp</span>
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ReportMetricTile({
+  title,
+  value,
+  icon,
+}: {
+  title: string;
+  value: string;
+  icon: ReactNode;
+}) {
+  return (
+    <div className="rounded-2xl bg-[#0F172A]/85 border border-[#334155] p-3 space-y-1.5">
+      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#CBD5E1]">
+        {icon}
+        <span className="leading-tight">{title}</span>
+      </div>
+      <p className="text-xl font-extrabold text-[#F8FAFC]">{value}</p>
     </div>
   );
 }

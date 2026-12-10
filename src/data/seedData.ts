@@ -21,6 +21,7 @@ export interface ViruSamplePromo {
   imageKey: string;
   viewsCount: number;
   whatsappClicks: number;
+  directionsClicks: number;
   couponsClaimed: number;
   couponsRedeemed: number;
 }
@@ -51,6 +52,7 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     imageKey: "ceviche",
     viewsCount: 412,
     whatsappClicks: 49,
+    directionsClicks: 34,
     couponsClaimed: 64,
     couponsRedeemed: 28,
   },
@@ -76,6 +78,7 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     imageKey: "farmacia",
     viewsCount: 295,
     whatsappClicks: 37,
+    directionsClicks: 28,
     couponsClaimed: 41,
     couponsRedeemed: 19,
   },
@@ -101,6 +104,7 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     imageKey: "bar",
     viewsCount: 528,
     whatsappClicks: 73,
+    directionsClicks: 51,
     couponsClaimed: 92,
     couponsRedeemed: 44,
   },
@@ -126,6 +130,7 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     imageKey: "tienda",
     viewsCount: 240,
     whatsappClicks: 22,
+    directionsClicks: 19,
     couponsClaimed: 33,
     couponsRedeemed: 14,
   },
@@ -151,6 +156,7 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     imageKey: "tienda",
     viewsCount: 164,
     whatsappClicks: 18,
+    directionsClicks: 12,
     couponsClaimed: 19,
     couponsRedeemed: 8,
   },
@@ -176,6 +182,7 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     imageKey: "bar",
     viewsCount: 310,
     whatsappClicks: 41,
+    directionsClicks: 29,
     couponsClaimed: 47,
     couponsRedeemed: 21,
   },
