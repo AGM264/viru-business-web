@@ -8,6 +8,7 @@ import {
   Loader2,
   LogOut,
   MessageCircle,
+  Pencil,
   QrCode,
   ScanLine,
   Store,
@@ -26,7 +27,7 @@ import {
   type PublishPromoInput,
 } from "../types/promo";
 import { compressImageFileToDataUrl } from "../utils/imageCompression";
-import { CategoryIcon } from "./CategoryBadge";
+import { CategoryBadge, CategoryIcon } from "./CategoryBadge";
 import { GoogleSignInButton } from "./GoogleSignInButton";
 import { ViruLogo } from "./ViruLogo";
 
@@ -38,6 +39,7 @@ interface MerchantViewProps {
   activeCoupons: Coupon[];
   onSignOut: () => void;
   onPublishPromo: (input: PublishPromoInput) => Promise<void>;
+  onUpdatePromo: (promoId: string, input: PublishPromoInput) => Promise<void>;
   onLoadSamplePromos: () => Promise<void>;
   onRedeemCode: (rawCode: string) => Promise<CouponRedeemResult>;
   onNotify: (message: string) => void;
@@ -51,6 +53,14 @@ const CATEGORIES: PromoCategory[] = [
 ];
 const VALID_HOURS_OPTIONS = [4, 8, 12, 24, 48];
 
+function parseDiscountInput(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (Number.isNaN(parsed)) return 0;
+  return Math.min(90, Math.max(0, parsed));
+}
+
 export function MerchantView({
   user,
   promos,
@@ -59,13 +69,15 @@ export function MerchantView({
   activeCoupons,
   onSignOut,
   onPublishPromo,
+  onUpdatePromo,
   onLoadSamplePromos,
   onRedeemCode,
   onNotify,
 }: MerchantViewProps) {
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Publish Form State
+  // Publish / Edit Form State
+  const [editingPromoId, setEditingPromoId] = useState<string | null>(null);
   const [businessName, setBusinessName] = useState("");
   const [category, setCategory] = useState<PromoCategory>("COMIDA");
   const [offerTitle, setOfferTitle] = useState("");
@@ -73,7 +85,7 @@ export function MerchantView({
   const [imageUrl, setImageUrl] = useState("");
   const [whatsappPhone, setWhatsappPhone] = useState("+51949101999");
   const [address, setAddress] = useState("Av. Virú, 320");
-  const [discountPercent, setDiscountPercent] = useState(25);
+  const [discountInput, setDiscountInput] = useState("");
   const [validHours, setValidHours] = useState(12);
   const [isCompressing, setIsCompressing] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
@@ -88,6 +100,7 @@ export function MerchantView({
   const [isValidating, setIsValidating] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const formContainerRef = useRef<HTMLFormElement | null>(null);
 
   if (!user) {
     return (
@@ -140,6 +153,37 @@ export function MerchantView({
   }
 
   const isDataUrl = imageUrl.trim().toLowerCase().startsWith("data:image");
+  const parsedDiscount = parseDiscountInput(discountInput);
+  const ownedPromos = promos.filter((p) => p.ownerId === user.uid);
+
+  function resetForm() {
+    setEditingPromoId(null);
+    setBusinessName("");
+    setCategory("COMIDA");
+    setOfferTitle("");
+    setDescription("");
+    setImageUrl("");
+    setWhatsappPhone("+51949101999");
+    setAddress("Av. Virú, 320");
+    setDiscountInput("");
+    setValidHours(12);
+    setFormError(null);
+  }
+
+  function startEditingPromo(promo: BusinessPromo) {
+    setEditingPromoId(promo.id);
+    setBusinessName(promo.businessName);
+    setCategory(promo.category);
+    setOfferTitle(promo.offerTitle);
+    setDescription(promo.description);
+    setImageUrl(promo.imageKey);
+    setWhatsappPhone(promo.whatsappPhone);
+    setAddress(promo.address);
+    setDiscountInput(promo.discountPercent > 0 ? String(promo.discountPercent) : "0");
+    setValidHours(promo.validHours);
+    setFormError(null);
+    formContainerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   async function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -174,29 +218,31 @@ export function MerchantView({
     }
     if (isPublishing || isCompressing) return;
 
+    const payload: PublishPromoInput = {
+      businessName,
+      category,
+      offerTitle,
+      description,
+      discountPercent: parsedDiscount,
+      validHours,
+      imageUrl,
+      whatsappPhone,
+      address,
+    };
+
     setFormError(null);
     setIsPublishing(true);
     try {
-      await onPublishPromo({
-        businessName,
-        category,
-        offerTitle,
-        description,
-        discountPercent,
-        validHours,
-        imageUrl,
-        whatsappPhone,
-        address,
-      });
-      setBusinessName("");
-      setOfferTitle("");
-      setDescription("");
-      setImageUrl("");
-      setDiscountPercent(25);
-      setValidHours(12);
+      if (editingPromoId) {
+        await onUpdatePromo(editingPromoId, payload);
+        resetForm();
+      } else {
+        await onPublishPromo(payload);
+        resetForm();
+      }
     } catch (err) {
       setFormError(
-        err instanceof Error ? err.message : "No se pudo publicar en Firestore."
+        err instanceof Error ? err.message : "No se pudo guardar en Firestore."
       );
     } finally {
       setIsPublishing(false);
@@ -317,16 +363,33 @@ export function MerchantView({
         </div>
       </div>
 
-      {/* Publish Form */}
+      {/* Publish / Edit Form */}
       <form
+        ref={formContainerRef}
         onSubmit={handlePublishSubmit}
         className="rounded-[22px] bg-[#1E293B] border border-[#334155] p-4 sm:p-5 space-y-4 shadow-lg"
       >
-        <div className="flex items-center gap-2">
-          <Store className="w-5 h-5 text-[#FF5A36]" />
-          <h2 className="text-lg font-extrabold text-[#F8FAFC]">
-            Publicar nuevo anuncio
-          </h2>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {editingPromoId ? (
+              <Pencil className="w-5 h-5 text-[#FF5A36]" />
+            ) : (
+              <Store className="w-5 h-5 text-[#FF5A36]" />
+            )}
+            <h2 className="text-lg font-extrabold text-[#F8FAFC]">
+              {editingPromoId ? "Editar anuncio" : "Publicar nuevo anuncio"}
+            </h2>
+          </div>
+
+          {editingPromoId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="px-3 py-1 rounded-lg bg-[#283548] text-xs font-bold text-[#CBD5E1] hover:text-white transition"
+            >
+              Cancelar
+            </button>
+          )}
         </div>
 
         <div>
@@ -388,7 +451,7 @@ export function MerchantView({
               setOfferTitle(e.target.value);
               setFormError(null);
             }}
-            placeholder="Ej. 2x1 en café de especialidad y medialunas"
+            placeholder="Ej. 2x1 en café de especialidad o Gran Evento en Virú"
             className="w-full h-11 px-3.5 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:outline-none focus:border-[#FF5A36]"
           />
         </div>
@@ -406,7 +469,7 @@ export function MerchantView({
           />
         </div>
 
-        {/* Image URL or Browser Resize Upload */}
+        {/* Image URL or Browser Resize Upload + Uncropped Preview */}
         <div className="space-y-2">
           <label className="block text-xs font-bold text-[#CBD5E1]">
             Imagen de la promoción (URL o dispositivo)
@@ -451,17 +514,24 @@ export function MerchantView({
           </div>
 
           {imageUrl.trim() && (
-            <div className="relative h-28 w-full rounded-[14px] overflow-hidden border border-[#334155]">
+            <div className="relative w-full min-h-[180px] max-h-[320px] rounded-[14px] overflow-hidden border border-[#334155] bg-[#0B1120] flex items-center justify-center">
+              <img
+                src={resolvePromoImageSrc(imageUrl, category)}
+                alt=""
+                aria-hidden="true"
+                className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-45 pointer-events-none select-none"
+              />
+              <div className="absolute inset-0 bg-[#0F172A]/45" />
               <img
                 src={resolvePromoImageSrc(imageUrl, category)}
                 alt="Vista previa promocional"
-                className="w-full h-full object-cover"
+                className="relative z-10 w-full max-h-[320px] min-h-[180px] object-contain"
               />
               <button
                 type="button"
                 onClick={() => setImageUrl("")}
                 aria-label="Quitar imagen"
-                className="absolute top-2 right-2 w-8 h-8 rounded-lg bg-[#111827]/80 text-white flex items-center justify-center hover:bg-[#111827]"
+                className="absolute top-2 right-2 z-20 w-8 h-8 rounded-lg bg-[#111827]/85 text-white flex items-center justify-center hover:bg-[#111827]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -494,24 +564,39 @@ export function MerchantView({
           </div>
         </div>
 
-        {/* Discount Slider */}
+        {/* Exact Discount Input (allows empty or 0 for events without discount) */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-[#CBD5E1]">
-              Porcentaje de descuento
-            </span>
-            <span className="px-2.5 py-0.5 rounded-lg bg-[#4C190D] text-[#FF5A36] text-xs font-extrabold">
-              {discountPercent}% OFF
-            </span>
+            <label className="text-xs font-bold text-[#CBD5E1]">
+              Porcentaje de descuento (%)
+            </label>
+            {parsedDiscount > 0 ? (
+              <span className="px-2.5 py-0.5 rounded-lg bg-[#4C190D] text-[#FF5A36] text-xs font-extrabold">
+                -{parsedDiscount}% OFF
+              </span>
+            ) : (
+              <span className="px-2.5 py-0.5 rounded-lg bg-[#283548] text-[#CBD5E1] text-[11px] font-semibold">
+                Sin etiqueta de %
+              </span>
+            )}
           </div>
           <input
-            type="range"
-            min={5}
-            max={70}
-            step={5}
-            value={discountPercent}
-            onChange={(e) => setDiscountPercent(Number(e.target.value))}
-            className="w-full accent-[#FF5A36]"
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={90}
+            value={discountInput}
+            onChange={(e) => {
+              const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, 2);
+              if (digitsOnly === "") {
+                setDiscountInput("");
+              } else {
+                const n = Math.min(90, Number.parseInt(digitsOnly, 10));
+                setDiscountInput(String(n));
+              }
+            }}
+            placeholder="Ej. 5 (deja vacío o en 0 si es evento)"
+            className="w-full h-11 px-3.5 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:outline-none focus:border-[#FF5A36]"
           />
         </div>
 
@@ -544,21 +629,99 @@ export function MerchantView({
           </div>
         )}
 
-        <button
-          type="submit"
-          disabled={isPublishing || isCompressing}
-          className="viru-gradient-btn w-full h-[52px] rounded-[14px] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md transition disabled:opacity-60"
-        >
-          {isPublishing ? (
-            <>
-              <Loader2 className="w-5 h-5 animate-spin" />
-              <span>Publicando...</span>
-            </>
-          ) : (
-            <span>Publicar en Explorar</span>
+        <div className="flex gap-2.5">
+          {editingPromoId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="h-[52px] px-4 rounded-[14px] border border-[#334155] bg-[#0F172A] text-sm font-bold text-[#CBD5E1] hover:text-white transition"
+            >
+              Cancelar
+            </button>
           )}
-        </button>
+          <button
+            type="submit"
+            disabled={isPublishing || isCompressing}
+            className="viru-gradient-btn flex-1 h-[52px] rounded-[14px] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md transition disabled:opacity-60"
+          >
+            {isPublishing ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin" />
+                <span>{editingPromoId ? "Guardando..." : "Publicando..."}</span>
+              </>
+            ) : (
+              <span>
+                {editingPromoId ? "Guardar cambios" : "Publicar en Explorar"}
+              </span>
+            )}
+          </button>
+        </div>
       </form>
+
+      {/* Published Ads Management List with Quick Edit */}
+      {ownedPromos.length > 0 && (
+        <section className="space-y-3 pt-1">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-[#F8FAFC]">
+              Tus anuncios publicados ({ownedPromos.length})
+            </h2>
+          </div>
+
+          <div className="space-y-3">
+            {ownedPromos.map((promo) => {
+              const thumbSrc = resolvePromoImageSrc(
+                promo.imageKey,
+                promo.category
+              );
+              const isBeingEdited = editingPromoId === promo.id;
+              return (
+                <article
+                  key={promo.id}
+                  className={`rounded-[18px] bg-[#1E293B] border p-3.5 flex items-center gap-3 transition ${
+                    isBeingEdited
+                      ? "border-[#FF5A36]"
+                      : "border-[#334155]"
+                  }`}
+                >
+                  <div className="relative w-16 h-16 rounded-xl bg-[#0B1120] overflow-hidden shrink-0 flex items-center justify-center border border-[#334155]">
+                    <img
+                      src={thumbSrc}
+                      alt={promo.businessName}
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <CategoryBadge category={promo.category} />
+                      {promo.discountPercent > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-[#FF5A36] text-white text-[10px] font-extrabold">
+                          -{promo.discountPercent}% OFF
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm font-bold text-[#F8FAFC] truncate">
+                      {promo.businessName}
+                    </p>
+                    <p className="text-xs text-[#CBD5E1] truncate">
+                      {promo.offerTitle}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => startEditingPromo(promo)}
+                    className="shrink-0 h-10 px-3 rounded-xl bg-[#283548] hover:bg-[#334155] border border-[#475569] text-xs font-bold text-[#F8FAFC] inline-flex items-center gap-1.5 transition"
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-[#FF5A36]" />
+                    <span>Editar</span>
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Discrete Virú Sample Loader when promociones collection is empty */}
       {promos.length === 0 && !isLoadingPromos && (
@@ -635,7 +798,8 @@ export function MerchantView({
                       onClick={() => handleValidate(c.code)}
                       className="px-2.5 py-1 rounded-lg bg-[#0F172A] border border-[#334155] font-mono text-[11px] font-bold text-[#F8FAFC] hover:border-[#FF5A36]"
                     >
-                      {c.code} ({c.discountPercent}%)
+                      {c.code}
+                      {c.discountPercent > 0 ? ` (${c.discountPercent}%)` : ""}
                     </button>
                   ))}
                 </div>
@@ -650,8 +814,10 @@ export function MerchantView({
                     ¡Cupón {validatorResult.coupon.code} canjeado!
                   </p>
                   <p>
-                    {validatorResult.coupon.businessName} ·{" "}
-                    {validatorResult.coupon.discountPercent}% OFF aplicado.
+                    {validatorResult.coupon.businessName}
+                    {validatorResult.coupon.discountPercent > 0
+                      ? ` · ${validatorResult.coupon.discountPercent}% OFF aplicado.`
+                      : " · Cupón validado."}
                   </p>
                 </div>
               </div>

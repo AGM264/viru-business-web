@@ -60,7 +60,7 @@ function mapDocToPromo(
     category,
     offerTitle: typeof data.titulo === "string" ? data.titulo : "",
     description: typeof data.descripcion === "string" ? data.descripcion : "",
-    discountPercent: clampInt(data.porcentajeDescuento, 5, 90, 15),
+    discountPercent: clampInt(data.porcentajeDescuento, 0, 90, 0),
     validHours,
     createdAtMillis,
     expiresAtMillis: createdAtMillis + validHours * 3_600_000,
@@ -112,7 +112,7 @@ function mapDocToCoupon(id: string, data: Record<string, unknown>): Coupon {
       typeof data.negocioNombre === "string" ? data.negocioNombre : "",
     offerTitle:
       typeof data.tituloOferta === "string" ? data.tituloOferta : "",
-    discountPercent: clampInt(data.porcentajeDescuento, 5, 90, 15),
+    discountPercent: clampInt(data.porcentajeDescuento, 0, 90, 0),
     category,
     code: typeof data.codigoUnico === "string" ? data.codigoUnico : "",
     qrPayload: typeof data.qrPayload === "string" ? data.qrPayload : "",
@@ -223,7 +223,7 @@ export async function publishPromo(
   const jitterLat = VIRU_CENTER_COORDS.lat + (Math.random() * 0.006 - 0.003);
   const jitterLng = VIRU_CENTER_COORDS.lng + (Math.random() * 0.006 - 0.003);
   const distanceMeters = estimateDistanceMeters(jitterLat, jitterLng);
-  const discountPercent = clampInt(input.discountPercent, 5, 90, 25);
+  const discountPercent = clampInt(input.discountPercent, 0, 90, 0);
   const validHours = clampInt(input.validHours, 1, 168, 12);
 
   const docRef = doc(collection(db, COLLECTION_PROMOCIONES));
@@ -283,6 +283,45 @@ export async function publishPromo(
   };
 }
 
+export async function updatePromo(
+  promoId: string,
+  input: PublishPromoInput
+): Promise<void> {
+  const cleanName = input.businessName.trim().slice(0, 100);
+  const cleanTitle = input.offerTitle.trim().slice(0, 140);
+  const cleanDesc = (
+    input.description.trim() ||
+    "Promoción exclusiva publicada para clientes en Virú."
+  ).slice(0, 500);
+  const cleanImage = (
+    input.imageUrl.trim() || CATEGORY_META[input.category].defaultImageKey
+  ).slice(0, 740_000);
+  const cleanWhatsapp = (input.whatsappPhone.trim() || "+51949101999").slice(0, 30);
+  const cleanAddress = (input.address.trim() || "Av. Virú, 320").slice(0, 160);
+
+  if (!cleanName) throw new Error("Ingresa el nombre de tu negocio.");
+  if (!cleanTitle) throw new Error("Ingresa el título de la oferta.");
+  if (cleanWhatsapp.length < 6) {
+    throw new Error("Ingresa un WhatsApp válido (mín. 6 caracteres).");
+  }
+
+  const discountPercent = clampInt(input.discountPercent, 0, 90, 0);
+  const validHours = clampInt(input.validHours, 1, 168, 12);
+
+  await updateDoc(doc(db, COLLECTION_PROMOCIONES, promoId), {
+    negocio: cleanName,
+    subcategoria: `${CATEGORY_META[input.category].shortBadge} · Comercio de Virú`,
+    categoria: input.category,
+    titulo: cleanTitle,
+    descripcion: cleanDesc,
+    porcentajeDescuento: discountPercent,
+    imagenUrl: cleanImage,
+    whatsapp: cleanWhatsapp,
+    direccion: cleanAddress,
+    vigenciaHoras: validHours,
+  });
+}
+
 export async function loadSampleViruPromos(uid: string): Promise<number> {
   const batch = writeBatch(db);
   for (const sample of VIRU_SAMPLE_PROMOS) {
@@ -337,10 +376,12 @@ export async function claimCoupon(uid: string, promoId: string): Promise<Coupon>
   }
   const promoData = promoSnap.data({ serverTimestamps: "estimate" });
   const category = parsePromoCategory(promoData.categoria);
-  const discountPercent = clampInt(promoData.porcentajeDescuento, 5, 90, 15);
+  const discountPercent = clampInt(promoData.porcentajeDescuento, 0, 90, 0);
   const validHours = clampInt(promoData.vigenciaHoras, 1, 168, 12);
   const code = generateUniqueCode();
-  const qrPayload = `VIRUBUSINESS|${code}|${promoSnap.id}|${discountPercent}OFF`;
+  const qrPayload = `VIRUBUSINESS|${code}|${promoSnap.id}|${
+    discountPercent > 0 ? `${discountPercent}OFF` : "EVENTO"
+  }`;
   const promoOwnerId =
     typeof promoData.ownerId === "string" ? promoData.ownerId : uid;
   const businessName =

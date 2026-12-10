@@ -46,11 +46,13 @@ export function OnDemandAuthDialog({
 
         {targetPromo ? (
           <div className="rounded-2xl bg-[#4C190D]/70 border border-[#FF5A36]/30 p-3.5 mb-4 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center justify-between gap-2">
               <CategoryBadge category={targetPromo.category} />
-              <span className="px-2 py-0.5 rounded-lg bg-[#FF5A36] text-white text-[11px] font-extrabold">
-                -{targetPromo.discountPercent}% OFF
-              </span>
+              {targetPromo.discountPercent > 0 && (
+                <span className="px-2 py-0.5 rounded-lg bg-[#FF5A36] text-white text-[11px] font-extrabold">
+                  -{targetPromo.discountPercent}% OFF
+                </span>
+              )}
             </div>
             <p className="text-sm font-bold text-[#F8FAFC]">
               {targetPromo.businessName}

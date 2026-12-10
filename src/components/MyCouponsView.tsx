@@ -160,11 +160,11 @@ export function MyCouponsView({
                     <CheckCircle2 className="w-3.5 h-3.5 text-[#059669]" />
                     Canjeado
                   </span>
-                ) : (
+                ) : coupon.discountPercent > 0 ? (
                   <span className="px-2.5 py-1 rounded-[10px] bg-[#FF5A36] text-white text-[11px] font-extrabold">
                     -{coupon.discountPercent}% OFF
                   </span>
-                )}
+                ) : null}
               </div>
 
               <h3 className="text-lg font-extrabold text-[#F8FAFC]">

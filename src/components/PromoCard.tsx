@@ -60,8 +60,24 @@ export function PromoCard({
       ref={cardRef}
       className="rounded-[22px] bg-[#1E293B] border border-[#334155] overflow-hidden shadow-lg transition-transform active:scale-[0.99]"
     >
-      {/* Photo Header */}
-      <div className="relative h-[176px] w-full bg-[#0F172A]">
+      {/* Flexible uncropped photo header: blurred dark ambient backdrop + full object-contain image */}
+      <div className="relative w-full min-h-[220px] max-h-[420px] bg-[#0B1120] overflow-hidden flex items-center justify-center">
+        {/* Subtle blurred ambient background */}
+        <img
+          src={imgSrc}
+          alt=""
+          aria-hidden="true"
+          onError={(e) => {
+            const target = e.currentTarget;
+            if (target.src !== window.location.origin + fallbackSrc) {
+              target.src = fallbackSrc;
+            }
+          }}
+          className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-45 pointer-events-none select-none"
+        />
+        <div className="absolute inset-0 bg-[#0F172A]/45" />
+
+        {/* Full uncropped foreground photo */}
         <img
           src={imgSrc}
           alt={`Foto de ${promo.businessName}`}
@@ -72,19 +88,24 @@ export function PromoCard({
               target.src = fallbackSrc;
             }
           }}
-          className="w-full h-full object-cover"
+          className="relative z-10 w-full max-h-[420px] min-h-[220px] object-contain"
         />
 
-        <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-transparent to-black/60" />
+        {/* Top & bottom legibility scrim */}
+        <div className="absolute inset-0 z-10 bg-gradient-to-b from-black/45 via-transparent to-black/65 pointer-events-none" />
 
-        {/* Top Row: Discount Pill + Open/Closed Status */}
-        <div className="absolute top-3 inset-x-3 flex items-center justify-between gap-2">
-          <span className="px-3 py-1 rounded-[12px] bg-[#FF5A36] text-white text-xs font-extrabold shadow-md">
-            -{promo.discountPercent}% OFF
-          </span>
+        {/* Top Row: Optional Discount Pill + Open/Closed Status */}
+        <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-between gap-2">
+          {promo.discountPercent > 0 ? (
+            <span className="px-3 py-1 rounded-[12px] bg-[#FF5A36] text-white text-xs font-extrabold shadow-md">
+              -{promo.discountPercent}% OFF
+            </span>
+          ) : (
+            <span />
+          )}
 
           <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold shadow-sm ${
               promo.isOpenNow
                 ? "bg-[#D1FAE5] text-[#065F46]"
                 : "bg-[#FEE2E2] text-[#DC2626]"
@@ -100,7 +121,7 @@ export function PromoCard({
         </div>
 
         {/* Bottom Overlay: Category Badge + Distance Pill */}
-        <div className="absolute bottom-3 inset-x-3 flex items-center justify-between gap-2">
+        <div className="absolute bottom-3 inset-x-3 z-20 flex items-center justify-between gap-2">
           <CategoryBadge category={promo.category} />
 
           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#111827]/85 text-white text-[11px] font-bold">

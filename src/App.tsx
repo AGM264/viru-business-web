@@ -16,6 +16,7 @@ import {
   subscribeUserCoupons,
   trackPromoView,
   trackWhatsappClick,
+  updatePromo,
 } from "./services/promoService";
 import type {
   AppTab,
@@ -224,6 +225,12 @@ export function App() {
     );
   }
 
+  async function handleUpdatePromo(promoId: string, input: PublishPromoInput) {
+    if (!user) throw new Error("Inicia sesión con Google para editar.");
+    await updatePromo(promoId, input);
+    showToast("¡Anuncio actualizado correctamente!");
+  }
+
   async function handleLoadSamplePromos() {
     if (!user) return;
     try {
@@ -318,6 +325,7 @@ export function App() {
               activeCoupons={activeCoupons}
               onSignOut={() => void handleSignOut()}
               onPublishPromo={handlePublishPromo}
+              onUpdatePromo={handleUpdatePromo}
               onLoadSamplePromos={handleLoadSamplePromos}
               onRedeemCode={handleRedeemCode}
               onNotify={showToast}
