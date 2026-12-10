@@ -19,10 +19,14 @@ import { db } from "../firebase";
 import { VIRU_CENTER_COORDS, VIRU_SAMPLE_PROMOS } from "../data/seedData";
 import {
   CATEGORY_META,
+  evaluateBusinessSchedule,
+  parseManualOpenStatus,
   parsePromoCategory,
+  sanitizeTimeHHmm,
   type BusinessPromo,
   type Coupon,
   type CouponRedeemResult,
+  type ManualOpenStatus,
   type PublishPromoInput,
 } from "../types/promo";
 
@@ -37,7 +41,13 @@ function toMillis(ts: unknown, fallback = Date.now()): number {
 }
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
-  const n = typeof value === "number" ? Math.round(value) : fallback;
+  const raw =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value.trim())
+        : Number.NaN;
+  const n = Number.isFinite(raw) ? Math.round(raw) : fallback;
   return Math.min(max, Math.max(min, n));
 }
 
@@ -50,6 +60,16 @@ function mapDocToPromo(
   const validHours = clampInt(data.vigenciaHoras, 1, 168, 12);
   const createdAtMillis = toMillis(data.fechaCreacion, Date.now());
   const ownerId = typeof data.ownerId === "string" ? data.ownerId : "";
+  const openTime = sanitizeTimeHHmm(data.horaApertura, "08:00");
+  const closeTime = sanitizeTimeHHmm(data.horaCierre, "22:00");
+  const is24Hours = data.es24Horas === true;
+  const manualStatus = parseManualOpenStatus(data.estadoManual);
+  const schedule = evaluateBusinessSchedule(
+    openTime,
+    closeTime,
+    is24Hours,
+    manualStatus
+  );
 
   return {
     id,
@@ -68,7 +88,11 @@ function mapDocToPromo(
       typeof data.distanciaMetros === "number"
         ? Math.max(50, Math.round(data.distanciaMetros))
         : 250,
-    isOpenNow: typeof data.abiertoAhora === "boolean" ? data.abiertoAhora : true,
+    isOpenNow: schedule.isOpen,
+    openTime,
+    closeTime,
+    is24Hours,
+    manualStatus,
     address: typeof data.direccion === "string" ? data.direccion : "Av. Virú, 320",
     latitude:
       typeof data.latitud === "number" ? data.latitud : VIRU_CENTER_COORDS.lat,
@@ -225,6 +249,19 @@ export async function publishPromo(
   const distanceMeters = estimateDistanceMeters(jitterLat, jitterLng);
   const discountPercent = clampInt(input.discountPercent, 0, 90, 0);
   const validHours = clampInt(input.validHours, 1, 168, 12);
+  const safeOpen = input.is24Hours
+    ? "00:00"
+    : sanitizeTimeHHmm(input.openTime, "08:00");
+  const safeClose = input.is24Hours
+    ? "23:59"
+    : sanitizeTimeHHmm(input.closeTime, "18:00");
+  const manualStatus = parseManualOpenStatus(input.manualStatus);
+  const schedule = evaluateBusinessSchedule(
+    safeOpen,
+    safeClose,
+    input.is24Hours,
+    manualStatus
+  );
 
   const docRef = doc(collection(db, COLLECTION_PROMOCIONES));
   const payload = {
@@ -248,7 +285,11 @@ export async function publishPromo(
     cuponesReclamados: 0,
     cuponesCanjeados: 0,
     activo: true,
-    abiertoAhora: true,
+    abiertoAhora: schedule.isOpen,
+    horaApertura: safeOpen,
+    horaCierre: safeClose,
+    es24Horas: input.is24Hours,
+    estadoManual: manualStatus,
     fechaCreacion: serverTimestamp(),
   };
 
@@ -269,7 +310,11 @@ export async function publishPromo(
     createdAtMillis: now,
     expiresAtMillis: now + validHours * 3_600_000,
     distanceMeters,
-    isOpenNow: true,
+    isOpenNow: schedule.isOpen,
+    openTime: safeOpen,
+    closeTime: safeClose,
+    is24Hours: input.is24Hours,
+    manualStatus,
     address: cleanAddress,
     latitude: jitterLat,
     longitude: jitterLng,
@@ -307,6 +352,19 @@ export async function updatePromo(
 
   const discountPercent = clampInt(input.discountPercent, 0, 90, 0);
   const validHours = clampInt(input.validHours, 1, 168, 12);
+  const safeOpen = input.is24Hours
+    ? "00:00"
+    : sanitizeTimeHHmm(input.openTime, "08:00");
+  const safeClose = input.is24Hours
+    ? "23:59"
+    : sanitizeTimeHHmm(input.closeTime, "18:00");
+  const manualStatus = parseManualOpenStatus(input.manualStatus);
+  const schedule = evaluateBusinessSchedule(
+    safeOpen,
+    safeClose,
+    input.is24Hours,
+    manualStatus
+  );
 
   await updateDoc(doc(db, COLLECTION_PROMOCIONES, promoId), {
     negocio: cleanName,
@@ -319,6 +377,22 @@ export async function updatePromo(
     whatsapp: cleanWhatsapp,
     direccion: cleanAddress,
     vigenciaHoras: validHours,
+    abiertoAhora: schedule.isOpen,
+    horaApertura: safeOpen,
+    horaCierre: safeClose,
+    es24Horas: input.is24Hours,
+    estadoManual: manualStatus,
+  });
+}
+
+export async function updatePromoManualStatus(
+  promoId: string,
+  manualStatus: ManualOpenStatus,
+  isOpenNowMirror: boolean
+): Promise<void> {
+  await updateDoc(doc(db, COLLECTION_PROMOCIONES, promoId), {
+    estadoManual: manualStatus,
+    abiertoAhora: isOpenNowMirror,
   });
 }
 
@@ -326,6 +400,12 @@ export async function loadSampleViruPromos(uid: string): Promise<number> {
   const batch = writeBatch(db);
   for (const sample of VIRU_SAMPLE_PROMOS) {
     const docRef = doc(collection(db, COLLECTION_PROMOCIONES));
+    const schedule = evaluateBusinessSchedule(
+      sample.openTime,
+      sample.closeTime,
+      sample.is24Hours,
+      "auto"
+    );
     batch.set(docRef, {
       ownerId: uid,
       negocio: sample.businessName,
@@ -347,7 +427,11 @@ export async function loadSampleViruPromos(uid: string): Promise<number> {
       cuponesReclamados: sample.couponsClaimed,
       cuponesCanjeados: sample.couponsRedeemed,
       activo: true,
-      abiertoAhora: sample.isOpenNow,
+      abiertoAhora: schedule.isOpen,
+      horaApertura: sample.openTime,
+      horaCierre: sample.closeTime,
+      es24Horas: sample.is24Hours,
+      estadoManual: "auto",
       fechaCreacion: serverTimestamp(),
     });
   }

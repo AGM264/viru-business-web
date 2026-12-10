@@ -3,6 +3,7 @@ import type { User } from "firebase/auth";
 import {
   AlertCircle,
   CheckCircle2,
+  Clock,
   Eye,
   ImagePlus,
   Loader2,
@@ -18,10 +19,12 @@ import {
 } from "lucide-react";
 import {
   CATEGORY_META,
+  evaluateBusinessSchedule,
   resolvePromoImageSrc,
   type BusinessPromo,
   type Coupon,
   type CouponRedeemResult,
+  type ManualOpenStatus,
   type MerchantMetrics,
   type PromoCategory,
   type PublishPromoInput,
@@ -34,12 +37,17 @@ import { ViruLogo } from "./ViruLogo";
 interface MerchantViewProps {
   user: User | null;
   promos: BusinessPromo[];
+  currentMinutesOfDay: number;
   isLoadingPromos: boolean;
   metrics: MerchantMetrics;
   activeCoupons: Coupon[];
   onSignOut: () => void;
   onPublishPromo: (input: PublishPromoInput) => Promise<void>;
   onUpdatePromo: (promoId: string, input: PublishPromoInput) => Promise<void>;
+  onUpdateManualStatus: (
+    promo: BusinessPromo,
+    status: ManualOpenStatus
+  ) => Promise<void>;
   onLoadSamplePromos: () => Promise<void>;
   onRedeemCode: (rawCode: string) => Promise<CouponRedeemResult>;
   onNotify: (message: string) => void;
@@ -64,12 +72,14 @@ function parseDiscountInput(raw: string): number {
 export function MerchantView({
   user,
   promos,
+  currentMinutesOfDay,
   isLoadingPromos,
   metrics,
   activeCoupons,
   onSignOut,
   onPublishPromo,
   onUpdatePromo,
+  onUpdateManualStatus,
   onLoadSamplePromos,
   onRedeemCode,
   onNotify,
@@ -87,6 +97,11 @@ export function MerchantView({
   const [address, setAddress] = useState("Av. Virú, 320");
   const [discountInput, setDiscountInput] = useState("");
   const [validHours, setValidHours] = useState(12);
+  const [openTime, setOpenTime] = useState("08:00");
+  const [closeTime, setCloseTime] = useState("18:00");
+  const [is24Hours, setIs24Hours] = useState(false);
+  const [manualStatus, setManualStatus] = useState<ManualOpenStatus>("auto");
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [isCompressing, setIsCompressing] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
@@ -167,6 +182,10 @@ export function MerchantView({
     setAddress("Av. Virú, 320");
     setDiscountInput("");
     setValidHours(12);
+    setOpenTime("08:00");
+    setCloseTime("18:00");
+    setIs24Hours(false);
+    setManualStatus("auto");
     setFormError(null);
   }
 
@@ -179,8 +198,12 @@ export function MerchantView({
     setImageUrl(promo.imageKey);
     setWhatsappPhone(promo.whatsappPhone);
     setAddress(promo.address);
-    setDiscountInput(promo.discountPercent > 0 ? String(promo.discountPercent) : "0");
+    setDiscountInput(promo.discountPercent > 0 ? String(promo.discountPercent) : "");
     setValidHours(promo.validHours);
+    setOpenTime(promo.openTime);
+    setCloseTime(promo.closeTime);
+    setIs24Hours(promo.is24Hours);
+    setManualStatus(promo.manualStatus);
     setFormError(null);
     formContainerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -225,6 +248,10 @@ export function MerchantView({
       description,
       discountPercent: parsedDiscount,
       validHours,
+      openTime: is24Hours ? "00:00" : openTime,
+      closeTime: is24Hours ? "23:59" : closeTime,
+      is24Hours,
+      manualStatus,
       imageUrl,
       whatsappPhone,
       address,
@@ -587,7 +614,7 @@ export function MerchantView({
             max={90}
             value={discountInput}
             onChange={(e) => {
-              const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, 2);
+              const digitsOnly = e.target.value.replace(/\D/g, "");
               if (digitsOnly === "") {
                 setDiscountInput("");
               } else {
@@ -598,6 +625,84 @@ export function MerchantView({
             placeholder="Ej. 5 (deja vacío o en 0 si es evento)"
             className="w-full h-11 px-3.5 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:outline-none focus:border-[#FF5A36]"
           />
+        </div>
+
+        {/* Opening / Closing Schedule & 24h Toggle */}
+        <div className="space-y-2.5 pt-1">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-[#CBD5E1] inline-flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-[#FF5A36]" />
+              <span>Horario de atención (Perú)</span>
+            </span>
+            <span className="text-[11px] font-semibold text-[#94A3B8]">
+              {is24Hours ? "Continuo 24h" : `${openTime} - ${closeTime}`}
+            </span>
+          </div>
+
+          <div className="rounded-[14px] bg-[#0F172A] border border-[#334155] px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold text-[#F8FAFC]">
+                Abierto 24 horas
+              </p>
+              <p className="text-[11px] text-[#94A3B8]">
+                Ideal para farmacias o servicios continuos
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={is24Hours}
+              onClick={() => setIs24Hours((prev) => !prev)}
+              className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+                is24Hours ? "bg-[#059669]" : "bg-[#334155]"
+              }`}
+            >
+              <span
+                className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white transition-transform ${
+                  is24Hours ? "translate-x-5" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </div>
+
+          {!is24Hours && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#CBD5E1] mb-1">
+                    Hora de apertura
+                  </label>
+                  <input
+                    type="time"
+                    value={openTime}
+                    onChange={(e) => {
+                      if (e.target.value) setOpenTime(e.target.value);
+                    }}
+                    className="w-full h-11 px-3 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm font-bold text-[#F8FAFC] [color-scheme:dark] focus:outline-none focus:border-[#FF5A36]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#CBD5E1] mb-1">
+                    Hora de cierre
+                  </label>
+                  <input
+                    type="time"
+                    value={closeTime}
+                    onChange={(e) => {
+                      if (e.target.value) setCloseTime(e.target.value);
+                    }}
+                    className="w-full h-11 px-3 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm font-bold text-[#F8FAFC] [color-scheme:dark] focus:outline-none focus:border-[#FF5A36]"
+                  />
+                </div>
+              </div>
+
+              {openTime > closeTime && (
+                <p className="text-[11px] font-semibold text-[#C4B5FD]">
+                  Horario nocturno: abre a las {openTime} y cierra a las {closeTime} del día siguiente.
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Validity Hours */}
@@ -658,7 +763,7 @@ export function MerchantView({
         </div>
       </form>
 
-      {/* Published Ads Management List with Quick Edit */}
+      {/* Published Ads Management List with Quick Edit & Emergency Schedule Switch */}
       {ownedPromos.length > 0 && (
         <section className="space-y-3 pt-1">
           <div className="flex items-center justify-between">
@@ -674,48 +779,121 @@ export function MerchantView({
                 promo.category
               );
               const isBeingEdited = editingPromoId === promo.id;
+              const schedule = evaluateBusinessSchedule(
+                promo.openTime,
+                promo.closeTime,
+                promo.is24Hours,
+                promo.manualStatus,
+                currentMinutesOfDay
+              );
+              const isUpdatingThis = updatingStatusId === promo.id;
               return (
                 <article
                   key={promo.id}
-                  className={`rounded-[18px] bg-[#1E293B] border p-3.5 flex items-center gap-3 transition ${
+                  className={`rounded-[18px] bg-[#1E293B] border p-3.5 space-y-3 transition ${
                     isBeingEdited
                       ? "border-[#FF5A36]"
                       : "border-[#334155]"
                   }`}
                 >
-                  <div className="relative w-16 h-16 rounded-xl bg-[#0B1120] overflow-hidden shrink-0 flex items-center justify-center border border-[#334155]">
-                    <img
-                      src={thumbSrc}
-                      alt={promo.businessName}
-                      className="w-full h-full object-contain"
-                    />
-                  </div>
-
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <CategoryBadge category={promo.category} />
-                      {promo.discountPercent > 0 && (
-                        <span className="px-2 py-0.5 rounded-md bg-[#FF5A36] text-white text-[10px] font-extrabold">
-                          -{promo.discountPercent}% OFF
-                        </span>
-                      )}
+                  <div className="flex items-center gap-3">
+                    <div className="relative w-16 h-16 rounded-xl bg-[#0B1120] overflow-hidden shrink-0 flex items-center justify-center border border-[#334155]">
+                      <img
+                        src={thumbSrc}
+                        alt={promo.businessName}
+                        className="w-full h-full object-contain"
+                      />
                     </div>
-                    <p className="text-sm font-bold text-[#F8FAFC] truncate">
-                      {promo.businessName}
-                    </p>
-                    <p className="text-xs text-[#CBD5E1] truncate">
-                      {promo.offerTitle}
-                    </p>
+
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <CategoryBadge category={promo.category} />
+                        {promo.discountPercent > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-[#FF5A36] text-white text-[10px] font-extrabold">
+                            -{promo.discountPercent}% OFF
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm font-bold text-[#F8FAFC] truncate">
+                        {promo.businessName}
+                      </p>
+                      <p className="text-xs text-[#CBD5E1] truncate">
+                        {promo.offerTitle}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => startEditingPromo(promo)}
+                      className="shrink-0 h-10 px-3 rounded-xl bg-[#283548] hover:bg-[#334155] border border-[#475569] text-xs font-bold text-[#F8FAFC] inline-flex items-center gap-1.5 transition"
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-[#FF5A36]" />
+                      <span>Editar</span>
+                    </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => startEditingPromo(promo)}
-                    className="shrink-0 h-10 px-3 rounded-xl bg-[#283548] hover:bg-[#334155] border border-[#475569] text-xs font-bold text-[#F8FAFC] inline-flex items-center gap-1.5 transition"
-                  >
-                    <Pencil className="w-3.5 h-3.5 text-[#FF5A36]" />
-                    <span>Editar</span>
-                  </button>
+                  {/* Live status & Manual Emergency Switch */}
+                  <div className="pt-2 border-t border-[#334155]/70 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                          schedule.isOpen
+                            ? "bg-[#D1FAE5] text-[#065F46]"
+                            : "bg-[#FEE2E2] text-[#DC2626]"
+                        }`}
+                      >
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            schedule.isOpen ? "bg-[#059669]" : "bg-[#DC2626]"
+                          }`}
+                        />
+                        {schedule.badgeLabel}
+                      </span>
+
+                      <span className="text-[11px] text-[#94A3B8] font-medium">
+                        {promo.is24Hours
+                          ? "24 horas"
+                          : `Horario: ${promo.openTime} - ${promo.closeTime}`}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[11px] font-semibold text-[#CBD5E1] mr-0.5">
+                        Control rápido:
+                      </span>
+                      {(
+                        [
+                          { id: "auto", label: "Auto", activeClass: "bg-[#312E81] text-white border-[#6366F1]" },
+                          { id: "abierto", label: "Forzar Abierto", activeClass: "bg-[#065F46] text-[#D1FAE5] border-[#34D399]" },
+                          { id: "cerrado", label: "Forzar Cerrado", activeClass: "bg-[#7F1D1D] text-[#FEE2E2] border-[#F87171]" },
+                        ] as const
+                      ).map((opt) => {
+                        const isSelected = promo.manualStatus === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={isUpdatingThis}
+                            onClick={async () => {
+                              setUpdatingStatusId(promo.id);
+                              try {
+                                await onUpdateManualStatus(promo, opt.id);
+                              } finally {
+                                setUpdatingStatusId(null);
+                              }
+                            }}
+                            className={`h-8 px-2.5 rounded-lg text-[11px] font-bold border transition ${
+                              isSelected
+                                ? opt.activeClass
+                                : "bg-[#0F172A] text-[#CBD5E1] border-[#334155] hover:border-[#475569]"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </article>
               );
             })}

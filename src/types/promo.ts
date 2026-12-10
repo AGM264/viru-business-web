@@ -49,6 +49,13 @@ export const CATEGORY_META: Record<PromoCategory, CategoryMeta> = {
   },
 };
 
+export type ManualOpenStatus = "auto" | "abierto" | "cerrado";
+
+export interface ScheduleStatus {
+  isOpen: boolean;
+  badgeLabel: string;
+}
+
 export interface BusinessPromo {
   id: string;
   ownerId: string;
@@ -64,6 +71,10 @@ export interface BusinessPromo {
   expiresAtMillis: number;
   distanceMeters: number;
   isOpenNow: boolean;
+  openTime: string;
+  closeTime: string;
+  is24Hours: boolean;
+  manualStatus: ManualOpenStatus;
   address: string;
   latitude: number;
   longitude: number;
@@ -107,6 +118,10 @@ export interface PublishPromoInput {
   description: string;
   discountPercent: number;
   validHours: number;
+  openTime: string;
+  closeTime: string;
+  is24Hours: boolean;
+  manualStatus: ManualOpenStatus;
   imageUrl: string;
   whatsappPhone: string;
   address: string;
@@ -119,6 +134,112 @@ export type CouponRedeemResult =
 
 export type AppTab = "explore" | "coupons" | "merchant";
 export type CouponFilterTab = "active" | "redeemed";
+
+const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export function parseManualOpenStatus(raw: unknown): ManualOpenStatus {
+  if (raw === "abierto" || raw === "cerrado" || raw === "auto") {
+    return raw;
+  }
+  return "auto";
+}
+
+export function sanitizeTimeHHmm(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  return TIME_HHMM_REGEX.test(trimmed) ? trimmed : fallback;
+}
+
+export function parseMinutesOfDay(hhmm: string): number {
+  const safe = sanitizeTimeHHmm(hhmm, "08:00");
+  const [hStr, mStr] = safe.split(":");
+  const h = Number.parseInt(hStr, 10) || 0;
+  const m = Number.parseInt(mStr, 10) || 0;
+  return h * 60 + m;
+}
+
+export function getPeruMinutesOfDay(now: Date = new Date()): number {
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "America/Lima",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(now);
+    const rawHour = Number.parseInt(
+      parts.find((p) => p.type === "hour")?.value ?? "0",
+      10
+    );
+    const rawMin = Number.parseInt(
+      parts.find((p) => p.type === "minute")?.value ?? "0",
+      10
+    );
+    const hour = Number.isFinite(rawHour) ? rawHour % 24 : now.getHours();
+    const min = Number.isFinite(rawMin) ? rawMin % 60 : now.getMinutes();
+    return hour * 60 + min;
+  } catch {
+    return now.getHours() * 60 + now.getMinutes();
+  }
+}
+
+export function isWithinSchedule(
+  openTime: string,
+  closeTime: string,
+  currentMinutesOfDay: number
+): boolean {
+  const openMin = parseMinutesOfDay(openTime);
+  const closeMin = parseMinutesOfDay(closeTime);
+  if (openMin === closeMin) return true;
+  if (openMin < closeMin) {
+    return currentMinutesOfDay >= openMin && currentMinutesOfDay < closeMin;
+  }
+  return currentMinutesOfDay >= openMin || currentMinutesOfDay < closeMin;
+}
+
+export function evaluateBusinessSchedule(
+  openTime: string,
+  closeTime: string,
+  is24Hours: boolean,
+  manualStatus: ManualOpenStatus,
+  currentMinutesOfDay: number = getPeruMinutesOfDay()
+): ScheduleStatus {
+  const safeOpen = sanitizeTimeHHmm(openTime, "08:00");
+  const safeClose = sanitizeTimeHHmm(closeTime, "18:00");
+
+  if (manualStatus === "cerrado") {
+    return {
+      isOpen: false,
+      badgeLabel: is24Hours
+        ? "Cerrado · Temporalmente"
+        : `Cerrado · Abre a las ${safeOpen}`,
+    };
+  }
+
+  if (manualStatus === "abierto") {
+    return {
+      isOpen: true,
+      badgeLabel: is24Hours
+        ? "Abierto 24 horas"
+        : `Abierto ahora · Cierra a las ${safeClose}`,
+    };
+  }
+
+  if (is24Hours) {
+    return { isOpen: true, badgeLabel: "Abierto 24 horas" };
+  }
+
+  if (isWithinSchedule(safeOpen, safeClose, currentMinutesOfDay)) {
+    return {
+      isOpen: true,
+      badgeLabel: `Abierto ahora · Cierra a las ${safeClose}`,
+    };
+  }
+
+  return {
+    isOpen: false,
+    badgeLabel: `Cerrado · Abre a las ${safeOpen}`,
+  };
+}
 
 export function parsePromoCategory(raw: unknown): PromoCategory {
   if (

@@ -11,6 +11,9 @@ export interface ViruSamplePromo {
   validHours: number;
   distanceMeters: number;
   isOpenNow: boolean;
+  openTime: string;
+  closeTime: string;
+  is24Hours: boolean;
   address: string;
   latitude: number;
   longitude: number;
@@ -38,6 +41,9 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     validHours: 8,
     distanceMeters: 180,
     isOpenNow: true,
+    openTime: "09:00",
+    closeTime: "17:00",
+    is24Hours: false,
     address: "Av. Virú, 452",
     latitude: -8.4169,
     longitude: -78.7495,
@@ -60,6 +66,9 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     validHours: 12,
     distanceMeters: 230,
     isOpenNow: true,
+    openTime: "00:00",
+    closeTime: "23:59",
+    is24Hours: true,
     address: "Jr. Libertad, 128",
     latitude: -8.4161,
     longitude: -78.7506,
@@ -82,6 +91,9 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     validHours: 6,
     distanceMeters: 350,
     isOpenNow: true,
+    openTime: "18:00",
+    closeTime: "02:00",
+    is24Hours: false,
     address: "Av. Panamericana Norte Km 512",
     latitude: -8.4184,
     longitude: -78.7521,
@@ -104,6 +116,9 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     validHours: 24,
     distanceMeters: 410,
     isOpenNow: true,
+    openTime: "09:30",
+    closeTime: "20:30",
+    is24Hours: false,
     address: "Calle Independencia, 214",
     latitude: -8.4152,
     longitude: -78.7488,
@@ -126,6 +141,9 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     validHours: 48,
     distanceMeters: 520,
     isOpenNow: false,
+    openTime: "07:30",
+    closeTime: "18:00",
+    is24Hours: false,
     address: "Av. Víctor Raúl Haya de la Torre, 89",
     latitude: -8.4201,
     longitude: -78.7475,
@@ -148,6 +166,9 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
     validHours: 10,
     distanceMeters: 670,
     isOpenNow: false,
+    openTime: "21:00",
+    closeTime: "04:00",
+    is24Hours: false,
     address: "Av. Virú, 790",
     latitude: -8.4215,
     longitude: -78.7532,

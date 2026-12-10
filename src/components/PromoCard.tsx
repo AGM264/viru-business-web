@@ -8,6 +8,7 @@ import {
   Ticket,
 } from "lucide-react";
 import {
+  evaluateBusinessSchedule,
   formatDistance,
   formatRemainingHours,
   resolvePromoImageSrc,
@@ -17,6 +18,7 @@ import { CategoryBadge } from "./CategoryBadge";
 
 interface PromoCardProps {
   promo: BusinessPromo;
+  currentMinutesOfDay: number;
   isAlreadyClaimed: boolean;
   onVisible: (promoId: string) => void;
   onClaimCoupon: (promoId: string) => void;
@@ -26,6 +28,7 @@ interface PromoCardProps {
 
 export function PromoCard({
   promo,
+  currentMinutesOfDay,
   isAlreadyClaimed,
   onVisible,
   onClaimCoupon,
@@ -54,6 +57,13 @@ export function PromoCard({
 
   const imgSrc = resolvePromoImageSrc(promo.imageKey, promo.category);
   const fallbackSrc = resolvePromoImageSrc("", promo.category);
+  const schedule = evaluateBusinessSchedule(
+    promo.openTime,
+    promo.closeTime,
+    promo.is24Hours,
+    promo.manualStatus,
+    currentMinutesOfDay
+  );
 
   return (
     <article
@@ -106,17 +116,17 @@ export function PromoCard({
 
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold shadow-sm ${
-              promo.isOpenNow
+              schedule.isOpen
                 ? "bg-[#D1FAE5] text-[#065F46]"
                 : "bg-[#FEE2E2] text-[#DC2626]"
             }`}
           >
             <span
-              className={`w-2 h-2 rounded-full ${
-                promo.isOpenNow ? "bg-[#059669]" : "bg-[#DC2626]"
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                schedule.isOpen ? "bg-[#059669]" : "bg-[#DC2626]"
               }`}
             />
-            {promo.isOpenNow ? "Abierto ahora" : "Cerrado"}
+            <span className="truncate max-w-[215px]">{schedule.badgeLabel}</span>
           </span>
         </div>
 

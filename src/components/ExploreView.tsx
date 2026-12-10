@@ -23,6 +23,7 @@ interface ExploreViewProps {
   user: User | null;
   promos: BusinessPromo[];
   filteredPromos: BusinessPromo[];
+  currentMinutesOfDay: number;
   claimedPromoIds: Set<string>;
   isLoading: boolean;
   streamError: string | null;
@@ -51,6 +52,7 @@ export function ExploreView({
   user,
   promos,
   filteredPromos,
+  currentMinutesOfDay,
   claimedPromoIds,
   isLoading,
   streamError,
@@ -306,6 +308,7 @@ export function ExploreView({
             <PromoCard
               key={promo.id}
               promo={promo}
+              currentMinutesOfDay={currentMinutesOfDay}
               isAlreadyClaimed={claimedPromoIds.has(promo.id)}
               onVisible={onPromoVisible}
               onClaimCoupon={onClaimCoupon}

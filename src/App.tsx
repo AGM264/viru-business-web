@@ -17,23 +17,30 @@ import {
   trackPromoView,
   trackWhatsappClick,
   updatePromo,
+  updatePromoManualStatus,
 } from "./services/promoService";
-import type {
-  AppTab,
-  BusinessPromo,
-  Coupon,
-  CouponFilterTab,
-  MerchantMetrics,
-  PromoCategory,
-  PublishPromoInput,
+import {
+  evaluateBusinessSchedule,
+  getPeruMinutesOfDay,
+  type AppTab,
+  type BusinessPromo,
+  type Coupon,
+  type CouponFilterTab,
+  type ManualOpenStatus,
+  type MerchantMetrics,
+  type PromoCategory,
+  type PublishPromoInput,
 } from "./types/promo";
 
 export function App() {
   const [selectedTab, setSelectedTab] = useState<AppTab>("explore");
   const [user, setUser] = useState<User | null>(auth.currentUser);
 
-  // Public real-time promos
+  // Public real-time promos + live Peru clock ticker
   const [promos, setPromos] = useState<BusinessPromo[]>([]);
+  const [peruMinutes, setPeruMinutes] = useState<number>(() =>
+    getPeruMinutesOfDay()
+  );
   const [isLoadingPromos, setIsLoadingPromos] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
 
@@ -45,6 +52,13 @@ export function App() {
   const [selectedCategory, setSelectedCategory] =
     useState<PromoCategory | null>(null);
   const [onlyOpenNow, setOnlyOpenNow] = useState(false);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      setPeruMinutes(getPeruMinutesOfDay());
+    }, 30_000);
+    return () => window.clearInterval(intervalId);
+  }, []);
 
   // Coupon wallet state & modals
   const [couponFilter, setCouponFilter] = useState<CouponFilterTab>("active");
@@ -135,9 +149,22 @@ export function App() {
     return () => unsubscribe();
   }, [user?.uid]);
 
+  const livePromos = useMemo(() => {
+    return promos.map((p) => {
+      const liveOpen = evaluateBusinessSchedule(
+        p.openTime,
+        p.closeTime,
+        p.is24Hours,
+        p.manualStatus,
+        peruMinutes
+      ).isOpen;
+      return p.isOpenNow === liveOpen ? p : { ...p, isOpenNow: liveOpen };
+    });
+  }, [promos, peruMinutes]);
+
   const filteredPromos = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return promos.filter((p) => {
+    return livePromos.filter((p) => {
       if (selectedCategory && p.category !== selectedCategory) return false;
       if (onlyOpenNow && !p.isOpenNow) return false;
       if (!q) return true;
@@ -149,7 +176,7 @@ export function App() {
         p.neighborhood.toLowerCase().includes(q)
       );
     });
-  }, [promos, searchQuery, selectedCategory, onlyOpenNow]);
+  }, [livePromos, searchQuery, selectedCategory, onlyOpenNow]);
 
   const activeCoupons = useMemo(
     () => coupons.filter((c) => !c.isRedeemed),
@@ -231,6 +258,32 @@ export function App() {
     showToast("¡Anuncio actualizado correctamente!");
   }
 
+  async function handleUpdateManualStatus(
+    promo: BusinessPromo,
+    status: ManualOpenStatus
+  ) {
+    if (!user) return;
+    const mirrorOpen = evaluateBusinessSchedule(
+      promo.openTime,
+      promo.closeTime,
+      promo.is24Hours,
+      status,
+      peruMinutes
+    ).isOpen;
+    try {
+      await updatePromoManualStatus(promo.id, status, mirrorOpen);
+      const label =
+        status === "auto"
+          ? `Horario automático activado para ${promo.businessName}.`
+          : status === "abierto"
+            ? `${promo.businessName} marcado como Forzado Abierto.`
+            : `${promo.businessName} marcado como Forzado Cerrado.`;
+      showToast(label);
+    } catch {
+      showToast("No se pudo actualizar el estado del negocio.");
+    }
+  }
+
   async function handleLoadSamplePromos() {
     if (!user) return;
     try {
@@ -279,8 +332,9 @@ export function App() {
           {selectedTab === "explore" && (
             <ExploreView
               user={user}
-              promos={promos}
+              promos={livePromos}
               filteredPromos={filteredPromos}
+              currentMinutesOfDay={peruMinutes}
               claimedPromoIds={claimedPromoIds}
               isLoading={isLoadingPromos}
               streamError={streamError}
@@ -319,13 +373,15 @@ export function App() {
           {selectedTab === "merchant" && (
             <MerchantView
               user={user}
-              promos={promos}
+              promos={livePromos}
+              currentMinutesOfDay={peruMinutes}
               isLoadingPromos={isLoadingPromos}
               metrics={merchantMetrics}
               activeCoupons={activeCoupons}
               onSignOut={() => void handleSignOut()}
               onPublishPromo={handlePublishPromo}
               onUpdatePromo={handleUpdatePromo}
+              onUpdateManualStatus={handleUpdateManualStatus}
               onLoadSamplePromos={handleLoadSamplePromos}
               onRedeemCode={handleRedeemCode}
               onNotify={showToast}
