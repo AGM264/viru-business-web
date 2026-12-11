@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { User } from "firebase/auth";
 import {
   AlertCircle,
@@ -9,6 +17,7 @@ import {
   Eye,
   ImagePlus,
   Loader2,
+  LocateFixed,
   LogOut,
   Mail,
   MapPin,
@@ -31,6 +40,7 @@ import {
 } from "lucide-react";
 import {
   CATEGORY_META,
+  DEFAULT_VIRU_CENTER,
   buildActivationWhatsappUrl,
   buildPlanWhatsappUrl,
   buildPromoReportWhatsappUrl,
@@ -40,8 +50,12 @@ import {
   formatConversionRate,
   formatExpiryDateShort,
   isMerchantExpired,
+  isPromoOwnedBy,
+  isValidCoordinatePair,
+  parseGoogleMapsCoordinates,
   parseIsoDateToEndOfDayMillis,
   resolvePromoImageSrc,
+  resolveValidCoordinatePair,
   type AuthorizedMerchant,
   type BusinessPromo,
   type Coupon,
@@ -52,6 +66,11 @@ import {
   type PromoCategory,
   type PublishPromoInput,
 } from "../types/promo";
+import {
+  FREEMIUM_LIMIT_FRIENDLY_MESSAGE,
+  formatFirestorePublishError,
+  isPermissionDeniedError,
+} from "../services/promoService";
 import { compressImageFileToDataUrl } from "../utils/imageCompression";
 import { CategoryBadge, CategoryIcon } from "./CategoryBadge";
 import { GoogleSignInButton } from "./GoogleSignInButton";
@@ -171,6 +190,12 @@ export function MerchantView({
   const [imageUrl, setImageUrl] = useState("");
   const [whatsappPhone, setWhatsappPhone] = useState("+51949101999");
   const [address, setAddress] = useState("Av. Virú, 320");
+  const [latitude, setLatitude] = useState<number>(DEFAULT_VIRU_CENTER.lat);
+  const [longitude, setLongitude] = useState<number>(DEFAULT_VIRU_CENTER.lng);
+  const [hasCustomCoords, setHasCustomCoords] = useState(false);
+  const [mapsLinkInput, setMapsLinkInput] = useState("");
+  const [isLocatingGps, setIsLocatingGps] = useState(false);
+  const [gpsStatusText, setGpsStatusText] = useState<string | null>(null);
   const [discountInput, setDiscountInput] = useState("");
   const [validHours, setValidHours] = useState(12);
   const [openTime, setOpenTime] = useState("08:00");
@@ -192,6 +217,7 @@ export function MerchantView({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const formContainerRef = useRef<HTMLFormElement | null>(null);
+  const pricingSectionRef = useRef<HTMLElement | null>(null);
 
   if (!user) {
     return (
@@ -250,6 +276,20 @@ export function MerchantView({
   const isFreemium = accessRole === "freemium";
   const canUseDashboard = accessRole !== "loading";
 
+  const ownedPromoIds = new Set<string>();
+  for (const p of [...manageablePromos, ...promos]) {
+    if (isPromoOwnedBy(p, user.uid, user.email)) {
+      ownedPromoIds.add(p.id);
+    }
+  }
+  const ownedPromosCount = Math.max(metrics.totalPromosCount, ownedPromoIds.size);
+  const isPublishBlockedByFreemiumLimit =
+    !editingPromoId &&
+    !isSuperAdmin &&
+    !isVip &&
+    canUseDashboard &&
+    ownedPromosCount >= 1;
+
   function resetForm() {
     setEditingPromoId(null);
     setBusinessName("");
@@ -259,6 +299,11 @@ export function MerchantView({
     setImageUrl("");
     setWhatsappPhone("+51949101999");
     setAddress("Av. Virú, 320");
+    setLatitude(DEFAULT_VIRU_CENTER.lat);
+    setLongitude(DEFAULT_VIRU_CENTER.lng);
+    setHasCustomCoords(false);
+    setMapsLinkInput("");
+    setGpsStatusText(null);
     setDiscountInput("");
     setValidHours(12);
     setOpenTime("08:00");
@@ -269,6 +314,7 @@ export function MerchantView({
   }
 
   function startEditingPromo(promo: BusinessPromo) {
+    const safeCoords = resolveValidCoordinatePair(promo.latitude, promo.longitude);
     setEditingPromoId(promo.id);
     setBusinessName(promo.businessName);
     setCategory(promo.category);
@@ -277,6 +323,13 @@ export function MerchantView({
     setImageUrl(promo.imageKey);
     setWhatsappPhone(promo.whatsappPhone);
     setAddress(promo.address);
+    setLatitude(safeCoords.lat);
+    setLongitude(safeCoords.lng);
+    setHasCustomCoords(true);
+    setMapsLinkInput("");
+    setGpsStatusText(
+      `Ubicación guardada: ${safeCoords.lat.toFixed(5)}, ${safeCoords.lng.toFixed(5)}`
+    );
     setDiscountInput(promo.discountPercent > 0 ? String(promo.discountPercent) : "");
     setValidHours(promo.validHours);
     setOpenTime(promo.openTime);
@@ -285,6 +338,84 @@ export function MerchantView({
     setManualStatus(promo.manualStatus);
     setFormError(null);
     formContainerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function handleUseCurrentGps() {
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      setGpsStatusText("Tu navegador no admite GPS. Pega un enlace de Google Maps.");
+      return;
+    }
+
+    const onSuccess = (position: GeolocationPosition) => {
+      const lat = Number(position.coords.latitude.toFixed(6));
+      const lng = Number(position.coords.longitude.toFixed(6));
+      setIsLocatingGps(false);
+      if (!isValidCoordinatePair(lat, lng)) {
+        setGpsStatusText(
+          "No pudimos validar las coordenadas GPS. Pega un enlace de Google Maps."
+        );
+        return;
+      }
+      setLatitude(lat);
+      setLongitude(lng);
+      setHasCustomCoords(true);
+      setGpsStatusText(`GPS capturado: ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+      onNotify("Ubicación GPS exacta del local capturada.");
+    };
+
+    const onFinalError = (error: GeolocationPositionError) => {
+      setIsLocatingGps(false);
+      if (error.code === error.PERMISSION_DENIED) {
+        setGpsStatusText(
+          "Permiso de ubicación denegado. Actívalo o pega un enlace de Google Maps."
+        );
+      } else {
+        setGpsStatusText(
+          "No pudimos obtener el GPS ahora. Intenta de nuevo o pega un enlace de Google Maps."
+        );
+      }
+    };
+
+    setIsLocatingGps(true);
+    setGpsStatusText(null);
+    navigator.geolocation.getCurrentPosition(
+      onSuccess,
+      (error) => {
+        if (error.code === error.PERMISSION_DENIED) {
+          onFinalError(error);
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          onFinalError,
+          {
+            enableHighAccuracy: false,
+            timeout: 10_000,
+            maximumAge: 60_000,
+          }
+        );
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 10_000,
+        maximumAge: 0,
+      }
+    );
+  }
+
+  function handleMapsLinkChange(raw: string) {
+    setMapsLinkInput(raw);
+    const parsed = parseGoogleMapsCoordinates(raw);
+    if (parsed) {
+      setLatitude(parsed.lat);
+      setLongitude(parsed.lng);
+      setHasCustomCoords(true);
+      setGpsStatusText(
+        `Coordenadas detectadas: ${parsed.lat.toFixed(5)}, ${parsed.lng.toFixed(5)}`
+      );
+    } else if (!raw.trim() && !hasCustomCoords) {
+      setGpsStatusText(null);
+    }
   }
 
   async function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
@@ -308,8 +439,26 @@ export function MerchantView({
     }
   }
 
+  function scrollToPricingSection() {
+    pricingSectionRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  }
+
   async function handlePublishSubmit(e: FormEvent) {
     e.preventDefault();
+    if (!editingPromoId && !isSuperAdmin) {
+      if (!canUseDashboard) {
+        setFormError("Verificando tu plan comercial en Firestore. Intenta nuevamente en un momento.");
+        return;
+      }
+      if (!isVip && ownedPromosCount >= 1) {
+        setFormError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+        scrollToPricingSection();
+        return;
+      }
+    }
     if (!businessName.trim()) {
       setFormError("Ingresa el nombre de tu negocio.");
       return;
@@ -334,6 +483,8 @@ export function MerchantView({
       imageUrl,
       whatsappPhone,
       address,
+      latitude,
+      longitude,
     };
 
     setFormError(null);
@@ -346,12 +497,40 @@ export function MerchantView({
         const published = await onPublishPromo(payload);
         if (published) {
           resetForm();
+        } else {
+          setFormError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+          scrollToPricingSection();
         }
       }
     } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : "No se pudo guardar en Firestore."
-      );
+      const errMessage = (
+        err instanceof Error ? err.message : String(err ?? "")
+      ).toLowerCase();
+      const errCode =
+        typeof err === "object" && err !== null && "code" in err
+          ? String((err as { code?: unknown }).code ?? "").toLowerCase()
+          : "";
+      const isStrictSuperAdmin =
+        (user?.email?.trim().toLowerCase() ?? "") === "tvacila@gmail.com";
+      const isNonAdminAtLimit = !isStrictSuperAdmin && ownedPromosCount >= 1;
+
+      if (
+        isPermissionDeniedError(err) ||
+        errMessage.includes("permission") ||
+        errMessage.includes("permissions") ||
+        errCode.includes("permission") ||
+        isNonAdminAtLimit
+      ) {
+        setFormError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+        scrollToPricingSection();
+      } else {
+        setFormError(
+          formatFirestorePublishError(
+            err,
+            "No se pudo guardar en Firestore. Intenta nuevamente."
+          )
+        );
+      }
     } finally {
       setIsPublishing(false);
     }
@@ -464,7 +643,7 @@ export function MerchantView({
               {isFreemium && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#4C190D] text-[#FF8A65] text-[11px] font-bold">
                   <Sparkles className="w-3.5 h-3.5" />
-                  Gratis ({metrics.activePromosCount}/1)
+                  Gratis ({metrics.totalPromosCount}/1)
                 </span>
               )}
             </div>
@@ -514,49 +693,69 @@ export function MerchantView({
         </div>
       )}
 
-      {/* Freemium Plan Banner */}
-      {canUseDashboard && isFreemium && (
-        <div className="rounded-[20px] bg-[#1E293B] border border-[#FF5A36]/45 p-4 space-y-3 shadow-lg">
+      {/* Prominent Plan Status & VIP Plans Showcase Banner (always visible right under greeting) */}
+      {canUseDashboard && (
+        <div
+          className={`rounded-[20px] bg-gradient-to-br ${
+            isVip || isSuperAdmin
+              ? "from-[#064E3B]/45 via-[#1E293B] to-[#0F172A] border-[#10B981]/50"
+              : "from-[#FF5A36]/15 via-[#1E293B] to-[#0F172A] border-[#FF5A36]/50"
+          } border p-4 space-y-3 shadow-lg`}
+        >
           <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#4C190D] flex items-center justify-center text-[#FF5A36] shrink-0">
-              <Sparkles className="w-4 h-4" />
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                isVip || isSuperAdmin
+                  ? "bg-[#064E3B] text-[#34D399]"
+                  : "bg-[#4C190D] text-[#FF5A36]"
+              }`}
+            >
+              {isVip || isSuperAdmin ? (
+                <CheckCircle2 className="w-5 h-5" />
+              ) : (
+                <Sparkles className="w-5 h-5" />
+              )}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-bold text-[#F8FAFC]">
-                {metrics.activePromosCount >= 1
-                  ? "Límite gratuito alcanzado (1/1)"
-                  : `Plan Gratuito de Prueba (${metrics.activePromosCount}/1)`}
-              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <p className="text-sm font-extrabold text-[#F8FAFC]">
+                  {isSuperAdmin || isVip
+                    ? "Plan VIP Activo"
+                    : `Plan Gratuito: ${metrics.totalPromosCount} de 1 anuncio usado`}
+                </p>
+                {isSuperAdmin && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#312E81] text-[#C7D2FE] text-[10px] font-bold">
+                    Súper Admin
+                  </span>
+                )}
+                {isVip && currentMerchantRecord?.expiresAtMillis && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#064E3B] text-[#6EE7B7] text-[10px] font-bold">
+                    Vence {formatExpiryDateShort(currentMerchantRecord.expiresAtMillis)}
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-[#CBD5E1] mt-0.5 leading-relaxed">
-                {currentMerchantRecord && isMerchantExpired(currentMerchantRecord)
-                  ? `Tu plan VIP venció el ${formatExpiryDateShort(currentMerchantRecord.expiresAtMillis)}. Ahora estás en plan gratuito (1 anuncio activo).`
-                  : currentMerchantRecord && !currentMerchantRecord.isActive
-                    ? "Tu cuenta VIP está pausada temporalmente. Puedes mantener hasta 1 anuncio activo gratis."
-                    : metrics.activePromosCount >= 1
-                      ? "Ya tienes 1 anuncio activo. Pásate al Plan VIP Ilimitado para publicar más ofertas y destacar en Virú."
-                      : "Publica 1 anuncio activo gratis o activa el Plan VIP para publicaciones ilimitadas e insignia Destacado."}
+                {isSuperAdmin
+                  ? "Publicaciones ilimitadas, gestión de comercios y control total de anuncios destacados."
+                  : isVip
+                    ? "Publicaciones ilimitadas, estadísticas detalladas y soporte prioritario por WhatsApp."
+                    : currentMerchantRecord && isMerchantExpired(currentMerchantRecord)
+                      ? `Tu plan VIP venció el ${formatExpiryDateShort(currentMerchantRecord.expiresAtMillis)}. Ahora cuentas con 1 anuncio gratuito.`
+                      : currentMerchantRecord && !currentMerchantRecord.isActive
+                        ? "Tu cuenta VIP está pausada temporalmente. Puedes mantener hasta 1 anuncio gratuito."
+                        : metrics.totalPromosCount >= 1
+                          ? "Ya alcanzaste el límite gratuito. Pásate al Plan Comercio VIP o destaca tu oferta en Virú."
+                          : "Publica 1 anuncio gratis o explora los paquetes VIP y Destacado para llegar a más vecinos."}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onOpenUpgradeModal}
-            className="viru-gradient-btn w-full h-11 rounded-[14px] text-white text-xs font-bold inline-flex items-center justify-center gap-2 shadow-md"
+            className="viru-gradient-btn w-full h-11 rounded-[14px] text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shadow-md transition hover:brightness-105"
           >
-            <Star className="w-4 h-4 fill-white" />
-            <span>Solicitar Plan Ilimitado / Destacado</span>
+            <span>💎 Ver Planes y Precios VIP</span>
           </button>
-        </div>
-      )}
-
-      {/* VIP Expiration Banner */}
-      {canUseDashboard && isVip && currentMerchantRecord?.expiresAtMillis && (
-        <div className="rounded-[14px] bg-[#064E3B]/40 border border-[#059669]/50 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[#D1FAE5]">
-          <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
-          <span>
-            Plan VIP Ilimitado activo · Vence el{" "}
-            {formatExpiryDateShort(currentMerchantRecord.expiresAtMillis)}
-          </span>
         </div>
       )}
 
@@ -876,7 +1075,43 @@ export function MerchantView({
             </div>
           </div>
 
-      {/* Publish / Edit Form */}
+      {/* Publish / Edit Form OR Freemium 1-Promo Limit Warning Card */}
+      {isPublishBlockedByFreemiumLimit ? (
+        <section
+          role="button"
+          tabIndex={0}
+          onClick={scrollToPricingSection}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              scrollToPricingSection();
+            }
+          }}
+          className="rounded-[22px] bg-gradient-to-br from-[#FF5A36]/15 via-[#1E293B] to-[#0F172A] border border-[#FF5A36]/60 hover:border-[#FF5A36] p-6 text-center space-y-4 shadow-lg cursor-pointer transition"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-[#4C190D] text-[#FF5A36] flex items-center justify-center mx-auto">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-base font-extrabold text-[#F8FAFC]">
+              Límite del Plan Gratuito alcanzado
+            </h2>
+            <p className="text-sm text-[#CBD5E1] leading-relaxed">
+              {FREEMIUM_LIMIT_FRIENDLY_MESSAGE}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              scrollToPricingSection();
+            }}
+            className="w-full h-12 rounded-[14px] bg-[#FF5A36] hover:bg-[#EA580C] text-white font-extrabold text-sm inline-flex items-center justify-center gap-2 shadow-lg transition"
+          >
+            <span>Ver Planes VIP</span>
+          </button>
+        </section>
+      ) : (
       <form
         ref={formContainerRef}
         onSubmit={handlePublishSubmit}
@@ -1066,15 +1301,81 @@ export function MerchantView({
           </div>
           <div>
             <label className="block text-xs font-bold text-[#CBD5E1] mb-1.5">
-              Dirección
+              Dirección escrita del local
             </label>
             <input
               type="text"
               value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              className="w-full h-11 px-3.5 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm text-[#F8FAFC] focus:outline-none focus:border-[#FF5A36]"
+              onChange={(e) => {
+                const val = e.target.value;
+                setAddress(val);
+                const detected = parseGoogleMapsCoordinates(val);
+                if (detected) {
+                  setLatitude(detected.lat);
+                  setLongitude(detected.lng);
+                  setHasCustomCoords(true);
+                  setGpsStatusText(
+                    `Coordenadas extraídas: ${detected.lat.toFixed(5)}, ${detected.lng.toFixed(5)}`
+                  );
+                }
+              }}
+              placeholder="Ej. Av. Virú 450, Virú"
+              className="w-full h-11 px-3.5 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:outline-none focus:border-[#FF5A36]"
             />
           </div>
+        </div>
+
+        {/* GPS Location Capture + Optional Google Maps Link */}
+        <div className="rounded-[16px] bg-[#0F172A] border border-[#334155] p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-bold text-[#CBD5E1] inline-flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-[#FF5A36]" />
+              <span>Ubicación exacta del comercio (GPS)</span>
+            </span>
+            <span className="text-[11px] font-semibold text-[#94A3B8]">
+              {hasCustomCoords
+                ? `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`
+                : `Centro de Virú (${DEFAULT_VIRU_CENTER.lat.toFixed(4)}, ${DEFAULT_VIRU_CENTER.lng.toFixed(4)})`}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={isLocatingGps || isPublishing}
+            onClick={handleUseCurrentGps}
+            className="w-full h-11 px-3.5 rounded-[12px] bg-[#1E293B] hover:bg-[#283548] border border-[#FF5A36]/60 text-xs font-bold text-[#F8FAFC] inline-flex items-center justify-center gap-2 transition disabled:opacity-60"
+          >
+            {isLocatingGps ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin text-[#FF5A36]" />
+                <span>Obteniendo ubicación GPS actual...</span>
+              </>
+            ) : (
+              <>
+                <LocateFixed className="w-4 h-4 text-[#FF5A36]" />
+                <span>📍 Usar mi ubicación GPS actual</span>
+              </>
+            )}
+          </button>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-[#94A3B8] mb-1">
+              O pega un enlace de Google Maps / coordenadas (opcional)
+            </label>
+            <input
+              type="text"
+              value={mapsLinkInput}
+              onChange={(e) => handleMapsLinkChange(e.target.value)}
+              placeholder="Ej. https://maps.google.com/?q=-8.4167,-78.7500"
+              className="w-full h-10 px-3 rounded-[12px] bg-[#1E293B] border border-[#334155] text-xs text-[#F8FAFC] placeholder:text-[#64748B] focus:outline-none focus:border-[#FF5A36]"
+            />
+          </div>
+
+          {gpsStatusText && (
+            <p className="text-[11px] font-semibold text-[#34D399]">
+              {gpsStatusText}
+            </p>
+          )}
         </div>
 
         {/* Exact Discount Input (allows empty or 0 for events without discount) */}
@@ -1215,9 +1516,26 @@ export function MerchantView({
         </div>
 
         {formError && (
-          <div className="rounded-xl bg-[#7F1D1D]/70 border border-[#F87171]/40 px-3 py-2.5 text-xs text-[#FEE2E2]">
-            {formError}
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (formError === FREEMIUM_LIMIT_FRIENDLY_MESSAGE) {
+                scrollToPricingSection();
+              }
+            }}
+            className={`w-full text-left rounded-xl bg-[#7F1D1D]/70 border border-[#F87171]/40 px-3 py-2.5 text-xs text-[#FEE2E2] ${
+              formError === FREEMIUM_LIMIT_FRIENDLY_MESSAGE
+                ? "cursor-pointer hover:border-[#FF5A36]"
+                : "cursor-default"
+            }`}
+          >
+            <p>{formError}</p>
+            {formError === FREEMIUM_LIMIT_FRIENDLY_MESSAGE && (
+              <p className="mt-1 font-bold text-[#FDBA74]">
+                Toca aquí para ver Planes y Precios Virú Business ↓
+              </p>
+            )}
+          </button>
         )}
 
         <div className="flex gap-2.5">
@@ -1248,6 +1566,7 @@ export function MerchantView({
           </button>
         </div>
       </form>
+      )}
 
       {/* Published Ads Management List (Admin sees all; Merchant sees own only) */}
       {manageablePromos.length > 0 && (
@@ -1380,7 +1699,7 @@ export function MerchantView({
                       <span>Ver Reporte</span>
                     </button>
 
-                    {isSuperAdmin ? (
+                    {user?.email?.trim().toLowerCase() === "tvacila@gmail.com" && (
                       <button
                         type="button"
                         disabled={isUpdatingThis}
@@ -1407,17 +1726,6 @@ export function MerchantView({
                           {promo.isFeatured ? "Quitar destacado" : "Destacar"}
                         </span>
                       </button>
-                    ) : (
-                      !promo.isFeatured && (
-                        <button
-                          type="button"
-                          onClick={onOpenUpgradeModal}
-                          className="h-9 px-3 rounded-xl bg-[#0F172A] border border-[#F59E0B]/50 text-[#FBBF24] hover:bg-[#283548] text-xs font-bold inline-flex items-center justify-center gap-1 transition"
-                        >
-                          <Star className="w-3.5 h-3.5" />
-                          <span>Destacar</span>
-                        </button>
-                      )
                     )}
 
                     <button
@@ -1520,6 +1828,7 @@ export function MerchantView({
 
       {/* Vitrina de Planes y Precios (Monetización) */}
       <PricingPlansShowcase
+        sectionRef={pricingSectionRef}
         isFreemium={isFreemium}
         isVip={isVip}
         onSelectPaidPlan={(planName, priceLabel) => {
@@ -1758,9 +2067,9 @@ export function MerchantView({
 
             <div className="text-center space-y-1.5">
               <h2 className="text-xl font-extrabold text-[#F8FAFC]">
-                {metrics.activePromosCount >= 1
-                  ? "Alcanzaste tu límite de 1 anuncio activo gratis"
-                  : "Impulsa tu negocio al máximo en Virú"}
+                {isFreemium && metrics.totalPromosCount >= 1
+                  ? "Alcanzaste tu límite de 1 anuncio gratis"
+                  : "Planes y Precios Virú Business VIP"}
               </h2>
               <p className="text-xs text-[#CBD5E1]">
                 Activa tu cuenta VIP o destaca tu oferta para aparecer primero frente a
@@ -1908,18 +2217,20 @@ export function MerchantView({
 }
 
 function PricingPlansShowcase({
+  sectionRef,
   isFreemium,
   isVip,
   compact = false,
   onSelectPaidPlan,
 }: {
+  sectionRef?: RefObject<HTMLElement | null>;
   isFreemium: boolean;
   isVip: boolean;
   compact?: boolean;
   onSelectPaidPlan: (planName: string, priceLabel: string) => void;
 }) {
   return (
-    <section className="space-y-3 pt-1">
+    <section ref={sectionRef} className="space-y-3 pt-1">
       {!compact && (
         <div>
           <h2 className="text-base font-extrabold text-[#F8FAFC]">

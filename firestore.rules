@@ -48,6 +48,7 @@ service cloud.firestore {
     function isPromoOwner() {
       return isSignedIn() && (
         existing().ownerId == request.auth.uid ||
+        (('userId' in existing()) && existing().userId is string && existing().userId == request.auth.uid) ||
         (hasVerifiedEmail() && ('ownerEmail' in existing()) && existing().ownerEmail is string && existing().ownerEmail.lower() == authEmailLower())
       );
     }
@@ -66,6 +67,7 @@ service cloud.firestore {
 
     function isValidPromocion(data) {
       return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128)) &&
              (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() >= 5 && data.ownerEmail.size() <= 160)) &&
              data.negocio is string && data.negocio.size() >= 1 && data.negocio.size() <= 100 &&
              data.subcategoria is string && data.subcategoria.size() >= 1 && data.subcategoria.size() <= 100 &&
@@ -77,11 +79,15 @@ service cloud.firestore {
              data.imagenUrl is string && data.imagenUrl.size() >= 1 && data.imagenUrl.size() <= 750000 &&
              data.whatsapp is string && data.whatsapp.size() >= 6 && data.whatsapp.size() <= 30 &&
              data.direccion is string && data.direccion.size() >= 1 && data.direccion.size() <= 160 &&
-             data.latitud is number && data.longitud is number &&
+             data.latitud is number && data.latitud >= -90 && data.latitud <= 90 &&
+             data.longitud is number && data.longitud >= -180 && data.longitud <= 180 &&
+             (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
+             (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
              data.distanciaMetros is int && data.distanciaMetros >= 0 && data.distanciaMetros <= 50000 &&
              data.vigenciaHoras is int && data.vigenciaHoras >= 1 && data.vigenciaHoras <= 168 &&
              data.vistas is int && data.vistas >= 0 &&
              data.clicsWhatsapp is int && data.clicsWhatsapp >= 0 &&
+             (!('clicsComoLlegar' in data) || (data.clicsComoLlegar is int && data.clicsComoLlegar >= 0)) &&
              data.cuponesReclamados is int && data.cuponesReclamados >= 0 &&
              data.cuponesCanjeados is int && data.cuponesCanjeados >= 0 &&
              data.activo is bool &&
@@ -134,19 +140,20 @@ service cloud.firestore {
                        isValidId(promoId) &&
                        hasVerifiedEmail() &&
                        incoming().ownerId == request.auth.uid &&
+                       incoming().userId == request.auth.uid &&
                        incoming().ownerEmail == authEmailLower() &&
                        incoming().keys().hasAll([
-                         'ownerId', 'ownerEmail', 'negocio', 'subcategoria', 'zona', 'categoria',
+                         'ownerId', 'userId', 'ownerEmail', 'negocio', 'subcategoria', 'zona', 'categoria',
                          'titulo', 'descripcion', 'porcentajeDescuento', 'imagenUrl',
                          'whatsapp', 'direccion', 'latitud', 'longitud', 'distanciaMetros',
                          'vigenciaHoras', 'vistas', 'clicsWhatsapp', 'cuponesReclamados',
                          'cuponesCanjeados', 'activo', 'abiertoAhora', 'fechaCreacion'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'ownerId', 'ownerEmail', 'negocio', 'subcategoria', 'zona', 'categoria',
+                         'ownerId', 'userId', 'ownerEmail', 'negocio', 'subcategoria', 'zona', 'categoria',
                          'titulo', 'descripcion', 'porcentajeDescuento', 'imagenUrl',
-                         'whatsapp', 'direccion', 'latitud', 'longitud', 'distanciaMetros',
-                         'vigenciaHoras', 'vistas', 'clicsWhatsapp', 'cuponesReclamados',
+                         'whatsapp', 'direccion', 'latitud', 'longitud', 'lat', 'lng', 'distanciaMetros',
+                         'vigenciaHoras', 'vistas', 'clicsWhatsapp', 'clicsComoLlegar', 'cuponesReclamados',
                          'cuponesCanjeados', 'activo', 'abiertoAhora', 'destacado', 'horaApertura',
                          'horaCierre', 'es24Horas', 'estadoManual', 'fechaCreacion'
                        ]) &&
@@ -158,6 +165,7 @@ service cloud.firestore {
                        isValidId(promoId) &&
                        isValidPromocion(incoming()) &&
                        incoming().ownerId == existing().ownerId &&
+                       (!('userId' in existing()) || incoming().userId == existing().userId) &&
                        (!('ownerEmail' in existing()) || incoming().ownerEmail == existing().ownerEmail) &&
                        incoming().fechaCreacion == existing().fechaCreacion &&
                        (
@@ -165,7 +173,8 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'negocio', 'subcategoria', 'zona', 'categoria', 'titulo',
                             'descripcion', 'porcentajeDescuento', 'imagenUrl', 'whatsapp',
-                            'direccion', 'vigenciaHoras', 'abiertoAhora', 'activo', 'destacado',
+                            'direccion', 'latitud', 'longitud', 'lat', 'lng', 'distanciaMetros',
+                            'vigenciaHoras', 'abiertoAhora', 'activo', 'destacado',
                             'horaApertura', 'horaCierre', 'es24Horas', 'estadoManual'
                           ]) &&
                           (!('destacado' in incoming()) || incoming().destacado == existing().get('destacado', false) || isAdmin())) ||
@@ -173,6 +182,8 @@ service cloud.firestore {
                           incoming().vistas == existing().vistas + 1) ||
                          (incoming().diff(existing()).affectedKeys().hasOnly(['clicsWhatsapp']) &&
                           incoming().clicsWhatsapp == existing().clicsWhatsapp + 1) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['clicsComoLlegar']) &&
+                          incoming().clicsComoLlegar == existing().get('clicsComoLlegar', 0) + 1) ||
                          (incoming().diff(existing()).affectedKeys().hasOnly(['cuponesReclamados']) &&
                           incoming().cuponesReclamados == existing().cuponesReclamados + 1) ||
                          (incoming().diff(existing()).affectedKeys().hasOnly(['cuponesCanjeados']) &&

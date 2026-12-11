@@ -13,7 +13,9 @@ import { VIRU_NEIGHBORHOOD_LABEL } from "../data/seedData";
 import {
   CATEGORY_META,
   type BusinessPromo,
+  type LocationPermissionStatus,
   type PromoCategory,
+  type UserGeoLocation,
 } from "../types/promo";
 import { CategoryIcon } from "./CategoryBadge";
 import { PromoCard } from "./PromoCard";
@@ -24,12 +26,15 @@ interface ExploreViewProps {
   promos: BusinessPromo[];
   filteredPromos: BusinessPromo[];
   currentMinutesOfDay: number;
+  userLocation: UserGeoLocation | null;
+  locationStatus: LocationPermissionStatus;
   claimedPromoIds: Set<string>;
   isLoading: boolean;
   streamError: string | null;
   searchQuery: string;
   selectedCategory: PromoCategory | null;
   onlyOpenNow: boolean;
+  onRequestLocation: () => void;
   onLoginClick: () => void;
   onSignOutClick: () => void;
   onSearchChange: (value: string) => void;
@@ -53,12 +58,15 @@ export function ExploreView({
   promos,
   filteredPromos,
   currentMinutesOfDay,
+  userLocation,
+  locationStatus,
   claimedPromoIds,
   isLoading,
   streamError,
   searchQuery,
   selectedCategory,
   onlyOpenNow,
+  onRequestLocation,
   onLoginClick,
   onSignOutClick,
   onSearchChange,
@@ -102,9 +110,26 @@ export function ExploreView({
             <h1 className="text-[22px] sm:text-2xl font-extrabold text-[#F8FAFC] leading-tight truncate">
               Virú Business
             </h1>
-            <p className="flex items-center gap-1 text-xs font-semibold text-[#CBD5E1] truncate mt-0.5">
+            <p className="flex items-center gap-1.5 text-xs font-semibold text-[#CBD5E1] truncate mt-0.5">
               <MapPin className="w-3.5 h-3.5 text-[#FF5A36] shrink-0" />
               <span className="truncate">{VIRU_NEIGHBORHOOD_LABEL}</span>
+              {userLocation ? (
+                <span className="shrink-0 text-[10px] font-bold text-[#34D399]">
+                  · GPS activo
+                </span>
+              ) : locationStatus === "requesting" ? (
+                <span className="shrink-0 text-[10px] font-bold text-[#FBBF24]">
+                  · Ubicando...
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onRequestLocation}
+                  className="shrink-0 text-[10px] font-bold text-[#FF5A36] underline hover:text-[#FF7A18]"
+                >
+                  · Activar GPS
+                </button>
+              )}
             </p>
           </div>
         </div>
@@ -309,6 +334,8 @@ export function ExploreView({
               key={promo.id}
               promo={promo}
               currentMinutesOfDay={currentMinutesOfDay}
+              userLocation={userLocation}
+              locationStatus={locationStatus}
               isAlreadyClaimed={claimedPromoIds.has(promo.id)}
               onVisible={onPromoVisible}
               onClaimCoupon={onClaimCoupon}

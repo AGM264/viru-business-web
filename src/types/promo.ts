@@ -58,6 +58,19 @@ export interface ScheduleStatus {
 
 export const SUPER_ADMIN_EMAIL = "tvacila@gmail.com";
 export const DEFAULT_ADMIN_WHATSAPP = "+51907487029";
+export const DEFAULT_VIRU_CENTER = { lat: -8.4167, lng: -78.75 };
+
+export interface UserGeoLocation {
+  lat: number;
+  lng: number;
+}
+
+export type LocationPermissionStatus =
+  | "prompt"
+  | "requesting"
+  | "granted"
+  | "denied"
+  | "unavailable";
 
 export function buildActivationWhatsappUrl(
   phone: string = DEFAULT_ADMIN_WHATSAPP
@@ -186,6 +199,7 @@ export function isValidEmailFormat(raw: string): boolean {
 export interface BusinessPromo {
   id: string;
   ownerId: string;
+  userId: string;
   ownerEmail: string;
   businessName: string;
   subcategory: string;
@@ -197,7 +211,6 @@ export interface BusinessPromo {
   validHours: number;
   createdAtMillis: number;
   expiresAtMillis: number;
-  distanceMeters: number;
   isOpenNow: boolean;
   openTime: string;
   closeTime: string;
@@ -225,10 +238,13 @@ export function isPromoOwnedBy(
 ): boolean {
   const normUserEmail = normalizeEmail(email);
   const normPromoEmail = normalizeEmail(promo.ownerEmail);
-  if (normPromoEmail && normUserEmail) {
-    return normPromoEmail === normUserEmail;
-  }
-  return Boolean(uid) && promo.ownerId === uid;
+  const matchesEmail = Boolean(
+    normPromoEmail && normUserEmail && normPromoEmail === normUserEmail
+  );
+  const matchesUid = Boolean(
+    uid && (promo.userId === uid || promo.ownerId === uid)
+  );
+  return matchesEmail || matchesUid;
 }
 
 export interface Coupon {
@@ -254,6 +270,7 @@ export interface MerchantMetrics {
   totalCouponsRedeemed: number;
   activePromosCount: number;
   totalDirectionsClicks: number;
+  totalPromosCount: number;
 }
 
 export function calculatePromoConversionRate(promo: BusinessPromo): number {
@@ -307,6 +324,8 @@ export interface PublishPromoInput {
   imageUrl: string;
   whatsappPhone: string;
   address: string;
+  latitude?: number;
+  longitude?: number;
 }
 
 export type CouponRedeemResult =
@@ -464,8 +483,120 @@ export function resolvePromoImageSrc(
   }
 }
 
+export function calculateHaversineMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const earthRadiusMeters = 6_371_000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.max(0, Math.round(earthRadiusMeters * c));
+}
+
+export function isValidCoordinatePair(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
+export function toFiniteCoordinate(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim().replace(",", ".");
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+export function resolveValidCoordinatePair(
+  lat: unknown,
+  lng: unknown,
+  fallbackLat: unknown = null,
+  fallbackLng: unknown = null
+): UserGeoLocation {
+  const primaryLat = toFiniteCoordinate(lat);
+  const primaryLng = toFiniteCoordinate(lng);
+  if (
+    primaryLat !== null &&
+    primaryLng !== null &&
+    isValidCoordinatePair(primaryLat, primaryLng)
+  ) {
+    return { lat: primaryLat, lng: primaryLng };
+  }
+
+  const secondaryLat = toFiniteCoordinate(fallbackLat);
+  const secondaryLng = toFiniteCoordinate(fallbackLng);
+  if (
+    secondaryLat !== null &&
+    secondaryLng !== null &&
+    isValidCoordinatePair(secondaryLat, secondaryLng)
+  ) {
+    return { lat: secondaryLat, lng: secondaryLng };
+  }
+
+  return { ...DEFAULT_VIRU_CENTER };
+}
+
+export function parseGoogleMapsCoordinates(raw: string): UserGeoLocation | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let decoded = trimmed;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch {
+    decoded = trimmed;
+  }
+
+  const patterns: RegExp[] = [
+    /@(-?\d{1,2}(?:\.\d+)?),\s*(-?\d{1,3}(?:\.\d+)?)/,
+    /[?&](?:q|query|destination|ll|center)=(-?\d{1,2}(?:\.\d+)?),\s*(-?\d{1,3}(?:\.\d+)?)/i,
+    /!3d(-?\d{1,2}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/,
+    /^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/,
+  ];
+
+  for (const regex of patterns) {
+    const match = regex.exec(decoded);
+    if (match) {
+      const lat = Number.parseFloat(match[1]);
+      const lng = Number.parseFloat(match[2]);
+      if (isValidCoordinatePair(lat, lng)) {
+        return { lat, lng };
+      }
+    }
+  }
+  return null;
+}
+
+export function buildGoogleMapsDirectionsUrl(lat: number, lng: number): string {
+  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
+}
+
 export function formatDistance(meters: number): string {
-  return meters < 1000 ? `${meters} m` : `${(meters / 1000).toFixed(1)} km`;
+  const roundedMeters = Math.max(0, Math.round(meters));
+  return roundedMeters < 1000
+    ? `${roundedMeters} m`
+    : `${(roundedMeters / 1000).toFixed(1)} km`;
 }
 
 export function formatRemainingHours(expiresAtMillis: number): string {

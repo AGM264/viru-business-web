@@ -8,10 +8,12 @@ import { MyCouponsView } from "./components/MyCouponsView";
 import { OnDemandAuthDialog } from "./components/OnDemandAuthDialog";
 import { auth } from "./firebase";
 import {
+  FREEMIUM_LIMIT_FRIENDLY_MESSAGE,
   FreemiumLimitError,
   authorizeMerchantEmail,
   claimCoupon,
   deletePromo,
+  isPermissionDeniedError,
   loadSampleViruPromos,
   publishPromo,
   redeemCouponByCode,
@@ -34,21 +36,25 @@ import {
 } from "./services/promoService";
 import {
   DEFAULT_ADMIN_WHATSAPP,
+  buildGoogleMapsDirectionsUrl,
   evaluateBusinessSchedule,
   getPeruMinutesOfDay,
   isMerchantEntitledNow,
   isPromoOwnedBy,
   isSuperAdminEmail,
+  isValidCoordinatePair,
   type AppTab,
   type AuthorizedMerchant,
   type BusinessPromo,
   type Coupon,
   type CouponFilterTab,
+  type LocationPermissionStatus,
   type ManualOpenStatus,
   type MerchantAccessRole,
   type MerchantMetrics,
   type PromoCategory,
   type PublishPromoInput,
+  type UserGeoLocation,
 } from "./types/promo";
 
 export function App() {
@@ -76,11 +82,14 @@ export function App() {
     DEFAULT_ADMIN_WHATSAPP
   );
 
-  // Explore filters
+  // Explore filters & real user GPS location
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] =
     useState<PromoCategory | null>(null);
   const [onlyOpenNow, setOnlyOpenNow] = useState(false);
+  const [userLocation, setUserLocation] = useState<UserGeoLocation | null>(null);
+  const [locationStatus, setLocationStatus] =
+    useState<LocationPermissionStatus>("prompt");
 
   useEffect(() => {
     const intervalId = window.setInterval(() => {
@@ -88,6 +97,95 @@ export function App() {
     }, 30_000);
     return () => window.clearInterval(intervalId);
   }, []);
+
+  const requestExploreLocation = useCallback(() => {
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      setUserLocation(null);
+      setLocationStatus("unavailable");
+      return;
+    }
+
+    const applyPosition = (position: GeolocationPosition) => {
+      const { latitude, longitude } = position.coords;
+      if (isValidCoordinatePair(latitude, longitude)) {
+        setUserLocation({ lat: latitude, lng: longitude });
+        setLocationStatus("granted");
+      } else {
+        setUserLocation(null);
+        setLocationStatus("unavailable");
+      }
+    };
+
+    setLocationStatus("requesting");
+    navigator.geolocation.getCurrentPosition(
+      applyPosition,
+      (error) => {
+        if (error.code === error.PERMISSION_DENIED) {
+          setUserLocation(null);
+          setLocationStatus("denied");
+          return;
+        }
+        // Fallback to network/Wi-Fi accuracy if high-accuracy GPS times out or is unavailable
+        navigator.geolocation.getCurrentPosition(
+          applyPosition,
+          (fallbackError) => {
+            setUserLocation(null);
+            setLocationStatus(
+              fallbackError.code === fallbackError.PERMISSION_DENIED
+                ? "denied"
+                : "unavailable"
+            );
+          },
+          {
+            enableHighAccuracy: false,
+            timeout: 10_000,
+            maximumAge: 120_000,
+          }
+        );
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 8_000,
+        maximumAge: 30_000,
+      }
+    );
+  }, []);
+
+  useEffect(() => {
+    if (selectedTab === "explore" && locationStatus === "prompt") {
+      requestExploreLocation();
+    }
+  }, [selectedTab, locationStatus, requestExploreLocation]);
+
+  useEffect(() => {
+    if (
+      selectedTab !== "explore" ||
+      locationStatus !== "granted" ||
+      typeof navigator === "undefined" ||
+      !("geolocation" in navigator)
+    ) {
+      return;
+    }
+
+    const watchId = navigator.geolocation.watchPosition(
+      (position) => {
+        const { latitude, longitude } = position.coords;
+        if (isValidCoordinatePair(latitude, longitude)) {
+          setUserLocation({ lat: latitude, lng: longitude });
+        }
+      },
+      () => undefined,
+      {
+        enableHighAccuracy: false,
+        timeout: 15_000,
+        maximumAge: 30_000,
+      }
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [selectedTab, locationStatus]);
 
   // Coupon wallet state & modals
   const [couponFilter, setCouponFilter] = useState<CouponFilterTab>("active");
@@ -294,9 +392,25 @@ export function App() {
 
   const isolatedManageablePromos = useMemo(() => {
     if (!user) return [];
-    const base = userIsAdmin
-      ? manageablePromos
-      : manageablePromos.filter((p) => isPromoOwnedBy(p, user.uid, user.email));
+    let base: BusinessPromo[];
+    if (userIsAdmin) {
+      base = manageablePromos;
+    } else {
+      const seenIds = new Set<string>();
+      base = [];
+      for (const p of [...manageablePromos, ...livePromos]) {
+        if (seenIds.has(p.id)) continue;
+        if (isPromoOwnedBy(p, user.uid, user.email)) {
+          seenIds.add(p.id);
+          base.push(p);
+        }
+      }
+      base.sort(
+        (a, b) =>
+          Number(b.isFeatured) - Number(a.isFeatured) ||
+          b.createdAtMillis - a.createdAtMillis
+      );
+    }
     return base.map((p) => {
       const liveOpen = evaluateBusinessSchedule(
         p.openTime,
@@ -307,7 +421,7 @@ export function App() {
       ).isOpen;
       return p.isOpenNow === liveOpen ? p : { ...p, isOpenNow: liveOpen };
     });
-  }, [manageablePromos, user, userIsAdmin, peruMinutes]);
+  }, [manageablePromos, livePromos, user, userIsAdmin, peruMinutes]);
 
   const merchantMetrics: MerchantMetrics = useMemo(() => {
     return {
@@ -329,6 +443,7 @@ export function App() {
         (sum, p) => sum + p.directionsClicks,
         0
       ),
+      totalPromosCount: isolatedManageablePromos.length,
     };
   }, [isolatedManageablePromos]);
 
@@ -354,7 +469,7 @@ export function App() {
   function handleDirectionsClick(promo: BusinessPromo) {
     void trackDirectionsClick(user?.uid, promo.id);
     window.open(
-      `https://maps.google.com/?q=${promo.latitude},${promo.longitude}`,
+      buildGoogleMapsDirectionsUrl(promo.latitude, promo.longitude),
       "_blank",
       "noopener"
     );
@@ -367,6 +482,16 @@ export function App() {
 
   async function handlePublishPromo(input: PublishPromoInput): Promise<boolean> {
     if (!user) throw new Error("Inicia sesión con Google para publicar.");
+    if (!userIsAdmin) {
+      if (merchantAuthLoading) {
+        showToast("Verificando tu plan comercial, intenta en un segundo.");
+        return false;
+      }
+      if (!isMerchantEntitledNow(merchantAuthRecord) && merchantMetrics.totalPromosCount >= 1) {
+        showToast(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+        return false;
+      }
+    }
     try {
       const created = await publishPromo(user.uid, user.email ?? "", input);
       setSelectedCategory(null);
@@ -378,9 +503,9 @@ export function App() {
       );
       return true;
     } catch (err) {
-      if (err instanceof FreemiumLimitError) {
-        setUpgradeModalOpen(true);
-        return false;
+      if (err instanceof FreemiumLimitError || isPermissionDeniedError(err)) {
+        showToast(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+        throw new FreemiumLimitError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
       }
       throw err;
     }
@@ -388,8 +513,16 @@ export function App() {
 
   async function handleUpdatePromo(promoId: string, input: PublishPromoInput) {
     if (!user) throw new Error("Inicia sesión con Google para editar.");
-    await updatePromo(promoId, input);
-    showToast("¡Anuncio actualizado correctamente!");
+    try {
+      await updatePromo(promoId, input);
+      showToast("¡Anuncio actualizado correctamente!");
+    } catch (err) {
+      if (err instanceof FreemiumLimitError || isPermissionDeniedError(err)) {
+        showToast(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+        throw new FreemiumLimitError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+      }
+      throw err;
+    }
   }
 
   async function handleUpdateManualStatus(
@@ -434,8 +567,8 @@ export function App() {
           : `${promo.businessName} pausado (oculto de Explorar).`
       );
     } catch (err) {
-      if (err instanceof FreemiumLimitError) {
-        setUpgradeModalOpen(true);
+      if (err instanceof FreemiumLimitError || isPermissionDeniedError(err)) {
+        showToast(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
         return;
       }
       showToast("No tienes permiso para pausar o activar este anuncio.");
@@ -562,12 +695,15 @@ export function App() {
               promos={livePromos}
               filteredPromos={filteredPromos}
               currentMinutesOfDay={peruMinutes}
+              userLocation={userLocation}
+              locationStatus={locationStatus}
               claimedPromoIds={claimedPromoIds}
               isLoading={isLoadingPromos}
               streamError={streamError}
               searchQuery={searchQuery}
               selectedCategory={selectedCategory}
               onlyOpenNow={onlyOpenNow}
+              onRequestLocation={requestExploreLocation}
               onLoginClick={() => {
                 setPendingClaimPromo(null);
                 setAuthModalOpen(true);

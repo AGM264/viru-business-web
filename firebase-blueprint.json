@@ -9,6 +9,14 @@
           "type": "string",
           "description": "UID del dueño de negocio autenticado en Firebase Auth"
         },
+        "userId": {
+          "type": "string",
+          "description": "UID obligatorio del creador de la promoción (coincide con Firebase Auth uid)"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Correo electrónico normalizado (minúsculas) del creador de la promoción"
+        },
         "negocio": {
           "type": "string",
           "description": "Nombre comercial del negocio"
@@ -36,7 +44,7 @@
         },
         "porcentajeDescuento": {
           "type": "integer",
-          "description": "Porcentaje de descuento aplicado (5 a 90)"
+          "description": "Porcentaje de descuento aplicado (0 a 90)"
         },
         "imagenUrl": {
           "type": "string",
@@ -74,6 +82,10 @@
           "type": "integer",
           "description": "Contador de clics en el botón de WhatsApp"
         },
+        "clicsComoLlegar": {
+          "type": "integer",
+          "description": "Contador de clics en el botón de Cómo llegar"
+        },
         "cuponesReclamados": {
           "type": "integer",
           "description": "Contador de cupones obtenidos por clientes"
@@ -90,6 +102,27 @@
           "type": "boolean",
           "description": "Indica si el local se encuentra abierto"
         },
+        "horaApertura": {
+          "type": "string",
+          "description": "Hora de apertura en formato HH:mm (ej. 08:00)"
+        },
+        "horaCierre": {
+          "type": "string",
+          "description": "Hora de cierre en formato HH:mm (ej. 18:00 o 03:00)"
+        },
+        "es24Horas": {
+          "type": "boolean",
+          "description": "Indica si el comercio atiende las 24 horas"
+        },
+        "estadoManual": {
+          "type": "string",
+          "enum": ["auto", "abierto", "cerrado"],
+          "description": "Control manual de emergencia para forzar abierto, cerrado o automático"
+        },
+        "destacado": {
+          "type": "boolean",
+          "description": "Indica si el anuncio fue marcado como Destacado por el Súper Administrador"
+        },
         "fechaCreacion": {
           "type": "string",
           "format": "date-time",
@@ -98,6 +131,8 @@
       },
       "required": [
         "ownerId",
+        "userId",
+        "ownerEmail",
         "negocio",
         "subcategoria",
         "zona",
@@ -197,6 +232,62 @@
         "estado",
         "fechaReclamo"
       ]
+    },
+    "ComercioAutorizado": {
+      "title": "ComercioAutorizado",
+      "description": "Registro de comercios con suscripción activa autorizados por el Administrador para publicar en Modo Comercio.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Correo Google autorizado en minúsculas (coincide con el ID del documento)"
+        },
+        "negocioNombre": {
+          "type": "string",
+          "description": "Nombre referencial del negocio"
+        },
+        "activo": {
+          "type": "boolean",
+          "description": "Indica si la suscripción comercial está activa"
+        },
+        "autorizadoPor": {
+          "type": "string",
+          "description": "Correo del administrador que autorizó al comercio"
+        },
+        "fechaAutorizacion": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp del servidor (FieldValue.serverTimestamp())"
+        },
+        "fechaVencimiento": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fecha de vencimiento de la suscripción VIP (opcional)"
+        }
+      },
+      "required": [
+        "email",
+        "negocioNombre",
+        "activo",
+        "autorizadoPor",
+        "fechaAutorizacion"
+      ]
+    },
+    "ConfiguracionPlataforma": {
+      "title": "ConfiguracionPlataforma",
+      "description": "Configuración editable por el administrador para contacto de activación por WhatsApp.",
+      "type": "object",
+      "properties": {
+        "whatsappContacto": {
+          "type": "string",
+          "description": "Número de WhatsApp del administrador para solicitudes de activación"
+        },
+        "actualizadoPor": {
+          "type": "string",
+          "description": "Correo del administrador que actualizó el contacto"
+        }
+      },
+      "required": ["whatsappContacto"]
     }
   },
   "firestore": {
@@ -207,6 +298,14 @@
     "/cupones/{couponId}": {
       "schema": { "$ref": "#/entities/Cupon" },
       "description": "Cupones digitales reclamados por los usuarios y validados en caja"
+    },
+    "/comercios_autorizados/{merchantEmail}": {
+      "schema": { "$ref": "#/entities/ComercioAutorizado" },
+      "description": "Correos de comercios autorizados por el administrador para publicar y gestionar sus promociones"
+    },
+    "/configuracion/{docId}": {
+      "schema": { "$ref": "#/entities/ConfiguracionPlataforma" },
+      "description": "Parámetros de contacto de plataforma administrados por el Súper Administrador"
     }
   }
 }

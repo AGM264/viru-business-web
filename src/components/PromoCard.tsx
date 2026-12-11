@@ -8,17 +8,23 @@ import {
   Ticket,
 } from "lucide-react";
 import {
+  calculateHaversineMeters,
   evaluateBusinessSchedule,
   formatDistance,
   formatRemainingHours,
   resolvePromoImageSrc,
+  resolveValidCoordinatePair,
   type BusinessPromo,
+  type LocationPermissionStatus,
+  type UserGeoLocation,
 } from "../types/promo";
 import { CategoryBadge } from "./CategoryBadge";
 
 interface PromoCardProps {
   promo: BusinessPromo;
   currentMinutesOfDay: number;
+  userLocation: UserGeoLocation | null;
+  locationStatus?: LocationPermissionStatus;
   isAlreadyClaimed: boolean;
   onVisible: (promoId: string) => void;
   onClaimCoupon: (promoId: string) => void;
@@ -29,6 +35,8 @@ interface PromoCardProps {
 export function PromoCard({
   promo,
   currentMinutesOfDay,
+  userLocation,
+  locationStatus = "prompt",
   isAlreadyClaimed,
   onVisible,
   onClaimCoupon,
@@ -64,6 +72,19 @@ export function PromoCard({
     promo.manualStatus,
     currentMinutesOfDay
   );
+  const targetCoords = resolveValidCoordinatePair(promo.latitude, promo.longitude);
+  const locationPillText = userLocation
+    ? formatDistance(
+        calculateHaversineMeters(
+          userLocation.lat,
+          userLocation.lng,
+          targetCoords.lat,
+          targetCoords.lng
+        )
+      )
+    : locationStatus === "requesting"
+      ? "Ubicando GPS..."
+      : promo.address.trim() || promo.neighborhood.trim() || "Centro de Virú";
 
   return (
     <article
@@ -143,9 +164,9 @@ export function PromoCard({
         <div className="absolute bottom-3 inset-x-3 z-20 flex items-center justify-between gap-2">
           <CategoryBadge category={promo.category} />
 
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#111827]/85 text-white text-[11px] font-bold">
-            <MapPin className="w-3.5 h-3.5 text-[#FF5A36]" />
-            {formatDistance(promo.distanceMeters)}
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#111827]/85 text-white text-[11px] font-bold max-w-[195px]">
+            <MapPin className="w-3.5 h-3.5 text-[#FF5A36] shrink-0" />
+            <span className="truncate">{locationPillText}</span>
           </span>
         </div>
       </div>

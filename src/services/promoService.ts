@@ -24,10 +24,12 @@ import {
   DEFAULT_ADMIN_WHATSAPP,
   evaluateBusinessSchedule,
   isSuperAdminEmail,
+  isValidCoordinatePair,
   isValidEmailFormat,
   normalizeEmail,
   parseManualOpenStatus,
   parsePromoCategory,
+  resolveValidCoordinatePair,
   sanitizeTimeHHmm,
   type AuthorizedMerchant,
   type BusinessPromo,
@@ -71,12 +73,14 @@ function mapDocToPromo(
   const validHours = clampInt(data.vigenciaHoras, 1, 168, 12);
   const createdAtMillis = toMillis(data.fechaCreacion, Date.now());
   const ownerId = typeof data.ownerId === "string" ? data.ownerId : "";
+  const userId =
+    typeof data.userId === "string" && data.userId ? data.userId : ownerId;
   const ownerEmail =
     typeof data.ownerEmail === "string" ? normalizeEmail(data.ownerEmail) : "";
   const normUserEmail = normalizeEmail(currentEmail);
   const isOwner =
     (ownerEmail && normUserEmail && ownerEmail === normUserEmail) ||
-    (Boolean(currentUid) && ownerId === currentUid);
+    (Boolean(currentUid) && (userId === currentUid || ownerId === currentUid));
   const openTime = sanitizeTimeHHmm(data.horaApertura, "08:00");
   const closeTime = sanitizeTimeHHmm(data.horaCierre, "22:00");
   const is24Hours = data.es24Horas === true;
@@ -87,10 +91,17 @@ function mapDocToPromo(
     is24Hours,
     manualStatus
   );
+  const resolvedCoords = resolveValidCoordinatePair(
+    data.lat,
+    data.lng,
+    data.latitud,
+    data.longitud
+  );
 
   return {
     id,
     ownerId,
+    userId,
     ownerEmail,
     businessName: typeof data.negocio === "string" ? data.negocio : "Comercio Virú",
     subcategory: typeof data.subcategoria === "string" ? data.subcategoria : "",
@@ -102,20 +113,14 @@ function mapDocToPromo(
     validHours,
     createdAtMillis,
     expiresAtMillis: createdAtMillis + validHours * 3_600_000,
-    distanceMeters:
-      typeof data.distanciaMetros === "number"
-        ? Math.max(50, Math.round(data.distanciaMetros))
-        : 250,
     isOpenNow: schedule.isOpen,
     openTime,
     closeTime,
     is24Hours,
     manualStatus,
     address: typeof data.direccion === "string" ? data.direccion : "Av. Virú, 320",
-    latitude:
-      typeof data.latitud === "number" ? data.latitud : VIRU_CENTER_COORDS.lat,
-    longitude:
-      typeof data.longitud === "number" ? data.longitud : VIRU_CENTER_COORDS.lng,
+    latitude: resolvedCoords.lat,
+    longitude: resolvedCoords.lng,
     whatsappPhone:
       typeof data.whatsapp === "string" ? data.whatsapp : "+51949101999",
     imageKey:
@@ -146,13 +151,45 @@ function mapDocToPromo(
   };
 }
 
+export const FREEMIUM_LIMIT_FRIENDLY_MESSAGE =
+  "Ya usaste tu 1 anuncio gratis. Desliza hacia abajo para elegir un Plan VIP y publicar más ofertas.";
+
 export class FreemiumLimitError extends Error {
-  constructor(
-    message = "Alcanzaste el límite de 1 anuncio activo en el plan gratuito."
-  ) {
+  constructor(message = FREEMIUM_LIMIT_FRIENDLY_MESSAGE) {
     super(message);
     this.name = "FreemiumLimitError";
   }
+}
+
+export function isPermissionDeniedError(err: unknown): boolean {
+  if (err instanceof FreemiumLimitError) return true;
+  if (typeof err === "string") {
+    return err.toLowerCase().includes("permission");
+  }
+  if (typeof err === "object" && err !== null) {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === "string" && code.toLowerCase().includes("permission")) {
+      return true;
+    }
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.toLowerCase().includes("permission")) {
+      return true;
+    }
+  }
+  return String(err ?? "").toLowerCase().includes("permission");
+}
+
+export function formatFirestorePublishError(
+  err: unknown,
+  fallback = "No se pudo guardar en Firestore."
+): string {
+  if (isPermissionDeniedError(err)) {
+    return FREEMIUM_LIMIT_FRIENDLY_MESSAGE;
+  }
+  if (err instanceof Error && err.message.trim()) {
+    return err.message;
+  }
+  return fallback;
 }
 
 function mapDocToCoupon(id: string, data: Record<string, unknown>): Coupon {
@@ -178,13 +215,6 @@ function mapDocToCoupon(id: string, data: Record<string, unknown>): Coupon {
     isRedeemed,
     redeemedAtMillis: data.fechaCanje ? toMillis(data.fechaCanje) : null,
   };
-}
-
-function estimateDistanceMeters(lat: number, lng: number): number {
-  const dLat = (lat - VIRU_CENTER_COORDS.lat) * 111_000;
-  const dLng = (lng - VIRU_CENTER_COORDS.lng) * 109_500;
-  const meters = Math.round(Math.hypot(dLat, dLng));
-  return Math.min(50_000, Math.max(85, meters));
 }
 
 function generateUniqueCode(): string {
@@ -232,7 +262,11 @@ export function subscribePromos(
       onData(items);
     },
     (error) => {
-      onError(error.message || "No se pudieron sincronizar las promociones.");
+      onError(
+        isPermissionDeniedError(error)
+          ? FREEMIUM_LIMIT_FRIENDLY_MESSAGE
+          : "No se pudieron sincronizar las promociones."
+      );
     }
   );
 }
@@ -256,9 +290,19 @@ export function subscribeManageablePromos(
     : normEmail
       ? query(
           promosRef,
-          or(where("ownerEmail", "==", normEmail), where("ownerId", "==", currentUid))
+          or(
+            where("ownerEmail", "==", normEmail),
+            where("userId", "==", currentUid),
+            where("ownerId", "==", currentUid)
+          )
         )
-      : query(promosRef, where("ownerId", "==", currentUid));
+      : query(
+          promosRef,
+          or(
+            where("userId", "==", currentUid),
+            where("ownerId", "==", currentUid)
+          )
+        );
 
   return onSnapshot(
     q,
@@ -281,7 +325,11 @@ export function subscribeManageablePromos(
       onData(items);
     },
     (error) => {
-      onError(error.message || "No se pudieron cargar los anuncios del comercio.");
+      onError(
+        isPermissionDeniedError(error)
+          ? FREEMIUM_LIMIT_FRIENDLY_MESSAGE
+          : "No se pudieron cargar los anuncios del comercio."
+      );
     }
   );
 }
@@ -353,7 +401,11 @@ export function subscribeAuthorizedMerchants(
       onData(items);
     },
     (error) => {
-      onError(error.message || "No se pudieron cargar los comercios autorizados.");
+      onError(
+        isPermissionDeniedError(error)
+          ? FREEMIUM_LIMIT_FRIENDLY_MESSAGE
+          : "No se pudieron cargar los comercios autorizados."
+      );
     }
   );
 }
@@ -407,7 +459,11 @@ export function subscribeUserCoupons(
       onData(items);
     },
     (error) => {
-      onError(error.message || "No se pudieron sincronizar tus cupones.");
+      onError(
+        isPermissionDeniedError(error)
+          ? FREEMIUM_LIMIT_FRIENDLY_MESSAGE
+          : "No se pudieron sincronizar tus cupones."
+      );
     }
   );
 }
@@ -433,6 +489,34 @@ async function hasUnlimitedPromoEntitlement(
   }
 }
 
+async function ensureCanPublishNewPromo(
+  uid: string,
+  userEmail: string
+): Promise<void> {
+  if (await hasUnlimitedPromoEntitlement(userEmail)) return;
+  const normEmail = normalizeEmail(userEmail);
+  const promosRef = collection(db, COLLECTION_PROMOCIONES);
+  const q = normEmail
+    ? query(
+        promosRef,
+        or(
+          where("ownerEmail", "==", normEmail),
+          where("userId", "==", uid),
+          where("ownerId", "==", uid)
+        ),
+        limit(1)
+      )
+    : query(
+        promosRef,
+        or(where("userId", "==", uid), where("ownerId", "==", uid)),
+        limit(1)
+      );
+  const snap = await getDocs(q);
+  if (!snap.empty) {
+    throw new FreemiumLimitError();
+  }
+}
+
 async function ensureCanActivateAnotherPromo(
   uid: string,
   userEmail: string
@@ -443,9 +527,16 @@ async function ensureCanActivateAnotherPromo(
   const q = normEmail
     ? query(
         promosRef,
-        or(where("ownerEmail", "==", normEmail), where("ownerId", "==", uid))
+        or(
+          where("ownerEmail", "==", normEmail),
+          where("userId", "==", uid),
+          where("ownerId", "==", uid)
+        )
       )
-    : query(promosRef, where("ownerId", "==", uid));
+    : query(
+        promosRef,
+        or(where("userId", "==", uid), where("ownerId", "==", uid))
+      );
   const snap = await getDocs(q);
   const activeCount = snap.docs.filter(
     (d) => d.data().activo !== false
@@ -479,11 +570,14 @@ export async function publishPromo(
     throw new Error("Ingresa un WhatsApp válido (mín. 6 caracteres).");
   }
 
-  await ensureCanActivateAnotherPromo(uid, normEmail);
+  await ensureCanPublishNewPromo(uid, normEmail);
 
-  const jitterLat = VIRU_CENTER_COORDS.lat + (Math.random() * 0.006 - 0.003);
-  const jitterLng = VIRU_CENTER_COORDS.lng + (Math.random() * 0.006 - 0.003);
-  const distanceMeters = estimateDistanceMeters(jitterLat, jitterLng);
+  const hasInputCoords =
+    typeof input.latitude === "number" &&
+    typeof input.longitude === "number" &&
+    isValidCoordinatePair(input.latitude, input.longitude);
+  const safeLat = hasInputCoords ? input.latitude! : VIRU_CENTER_COORDS.lat;
+  const safeLng = hasInputCoords ? input.longitude! : VIRU_CENTER_COORDS.lng;
   const discountPercent = clampInt(input.discountPercent, 0, 90, 0);
   const validHours = clampInt(input.validHours, 1, 168, 12);
   const safeOpen = input.is24Hours
@@ -503,6 +597,7 @@ export async function publishPromo(
   const docRef = doc(collection(db, COLLECTION_PROMOCIONES));
   const payload = {
     ownerId: uid,
+    userId: uid,
     ownerEmail: normEmail,
     negocio: cleanName,
     subcategoria: `${CATEGORY_META[input.category].shortBadge} · Comercio de Virú`,
@@ -514,9 +609,11 @@ export async function publishPromo(
     imagenUrl: cleanImage,
     whatsapp: cleanWhatsapp,
     direccion: cleanAddress,
-    latitud: jitterLat,
-    longitud: jitterLng,
-    distanciaMetros: distanceMeters,
+    lat: safeLat,
+    lng: safeLng,
+    latitud: safeLat,
+    longitud: safeLng,
+    distanciaMetros: 0,
     vigenciaHoras: validHours,
     vistas: 0,
     clicsWhatsapp: 0,
@@ -539,6 +636,7 @@ export async function publishPromo(
   return {
     id: docRef.id,
     ownerId: uid,
+    userId: uid,
     ownerEmail: normEmail,
     businessName: cleanName,
     subcategory: payload.subcategoria,
@@ -550,15 +648,14 @@ export async function publishPromo(
     validHours,
     createdAtMillis: now,
     expiresAtMillis: now + validHours * 3_600_000,
-    distanceMeters,
     isOpenNow: schedule.isOpen,
     openTime: safeOpen,
     closeTime: safeClose,
     is24Hours: input.is24Hours,
     manualStatus,
     address: cleanAddress,
-    latitude: jitterLat,
-    longitude: jitterLng,
+    latitude: safeLat,
+    longitude: safeLng,
     whatsappPhone: cleanWhatsapp,
     imageKey: cleanImage,
     viewsCount: 0,
@@ -610,7 +707,7 @@ export async function updatePromo(
     manualStatus
   );
 
-  await updateDoc(doc(db, COLLECTION_PROMOCIONES, promoId), {
+  const updatePayload: Record<string, unknown> = {
     negocio: cleanName,
     subcategoria: `${CATEGORY_META[input.category].shortBadge} · Comercio de Virú`,
     categoria: input.category,
@@ -626,7 +723,20 @@ export async function updatePromo(
     horaCierre: safeClose,
     es24Horas: input.is24Hours,
     estadoManual: manualStatus,
-  });
+  };
+
+  if (
+    typeof input.latitude === "number" &&
+    typeof input.longitude === "number" &&
+    isValidCoordinatePair(input.latitude, input.longitude)
+  ) {
+    updatePayload.lat = input.latitude;
+    updatePayload.lng = input.longitude;
+    updatePayload.latitud = input.latitude;
+    updatePayload.longitud = input.longitude;
+  }
+
+  await updateDoc(doc(db, COLLECTION_PROMOCIONES, promoId), updatePayload);
 }
 
 export async function updatePromoManualStatus(
@@ -768,6 +878,7 @@ export async function loadSampleViruPromos(
     );
     batch.set(docRef, {
       ownerId: uid,
+      userId: uid,
       ownerEmail: normEmail,
       negocio: sample.businessName,
       subcategoria: sample.subcategory,
@@ -779,9 +890,11 @@ export async function loadSampleViruPromos(
       imagenUrl: sample.imageKey,
       whatsapp: sample.whatsappPhone,
       direccion: sample.address,
+      lat: sample.latitude,
+      lng: sample.longitude,
       latitud: sample.latitude,
       longitud: sample.longitude,
-      distanciaMetros: sample.distanceMeters,
+      distanciaMetros: 0,
       vigenciaHoras: sample.validHours,
       vistas: sample.viewsCount,
       clicsWhatsapp: sample.whatsappClicks,

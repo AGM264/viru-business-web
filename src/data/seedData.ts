@@ -9,7 +9,6 @@ export interface ViruSamplePromo {
   description: string;
   discountPercent: number;
   validHours: number;
-  distanceMeters: number;
   isOpenNow: boolean;
   openTime: string;
   closeTime: string;
@@ -40,7 +39,6 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
       "Pesca fresca del día, camote glaseado y cancha crocante. Válido para consumo en salón o para llevar.",
     discountPercent: 30,
     validHours: 8,
-    distanceMeters: 180,
     isOpenNow: true,
     openTime: "09:00",
     closeTime: "17:00",
@@ -66,7 +64,6 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
       "Atención farmacéutica todo el día y descuento directo en dermocosmética, suplementos y cuidado familiar.",
     discountPercent: 20,
     validHours: 12,
-    distanceMeters: 230,
     isOpenNow: true,
     openTime: "00:00",
     closeTime: "23:59",
@@ -92,7 +89,6 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
       "Disfruta de nuestra barra norteña con música en vivo y piqueos calientes. Presenta tu QR antes de la medianoche.",
     discountPercent: 50,
     validHours: 6,
-    distanceMeters: 350,
     isOpenNow: true,
     openTime: "18:00",
     closeTime: "02:00",
@@ -118,7 +114,6 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
       "Nueva colección de temporada en camisas de lino, polos oversize y calzado casual. Aplica en tienda física.",
     discountPercent: 25,
     validHours: 24,
-    distanceMeters: 410,
     isOpenNow: true,
     openTime: "09:30",
     closeTime: "20:30",
@@ -144,7 +139,6 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
       "Todo en herramientas eléctricas, grifería, pinturas y servicio técnico garantizado para el hogar y el agro.",
     discountPercent: 15,
     validHours: 48,
-    distanceMeters: 520,
     isOpenNow: false,
     openTime: "07:30",
     closeTime: "18:00",
@@ -170,7 +164,6 @@ export const VIRU_SAMPLE_PROMOS: ViruSamplePromo[] = [
       "La mejor noche de Virú con DJ invitado, luces neon y ambiente seguro. Cupos limitados por noche.",
     discountPercent: 40,
     validHours: 10,
-    distanceMeters: 670,
     isOpenNow: false,
     openTime: "21:00",
     closeTime: "04:00",
