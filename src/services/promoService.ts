@@ -161,22 +161,60 @@ export class FreemiumLimitError extends Error {
   }
 }
 
-export function isPermissionDeniedError(err: unknown): boolean {
+function hasPermissionText(value: string): boolean {
+  const lower = value.toLowerCase();
+  return (
+    lower.includes("missing or insufficient permissions") ||
+    lower.includes("permission-denied") ||
+    lower.includes("permission_denied") ||
+    lower.includes("insufficient permissions") ||
+    lower.includes("permission")
+  );
+}
+
+export function isPermissionDeniedError(
+  err: unknown,
+  visited = new Set<unknown>()
+): boolean {
+  if (err == null) return false;
   if (err instanceof FreemiumLimitError) return true;
   if (typeof err === "string") {
-    return err.toLowerCase().includes("permission");
+    return hasPermissionText(err);
   }
-  if (typeof err === "object" && err !== null) {
-    const code = (err as { code?: unknown }).code;
-    if (typeof code === "string" && code.toLowerCase().includes("permission")) {
+  if (typeof err === "object") {
+    if (visited.has(err)) return false;
+    visited.add(err);
+    const obj = err as {
+      code?: unknown;
+      name?: unknown;
+      message?: unknown;
+      cause?: unknown;
+      details?: unknown;
+      customData?: unknown;
+    };
+    if (typeof obj.code === "string" && hasPermissionText(obj.code)) {
       return true;
     }
-    const msg = (err as { message?: unknown }).message;
-    if (typeof msg === "string" && msg.toLowerCase().includes("permission")) {
+    if (typeof obj.name === "string" && hasPermissionText(obj.name)) {
+      return true;
+    }
+    if (typeof obj.message === "string" && hasPermissionText(obj.message)) {
+      return true;
+    }
+    if (typeof obj.details === "string" && hasPermissionText(obj.details)) {
+      return true;
+    }
+    if (obj.cause !== undefined && isPermissionDeniedError(obj.cause, visited)) {
+      return true;
+    }
+    if (
+      obj.customData !== undefined &&
+      isPermissionDeniedError(obj.customData, visited)
+    ) {
       return true;
     }
   }
-  return String(err ?? "").toLowerCase().includes("permission");
+  return hasPermissionText(String(err));
 }
 
 export function formatFirestorePublishError(

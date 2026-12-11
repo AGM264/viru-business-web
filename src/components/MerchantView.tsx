@@ -455,7 +455,6 @@ export function MerchantView({
       }
       if (!isVip && ownedPromosCount >= 1) {
         setFormError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
-        scrollToPricingSection();
         return;
       }
     }
@@ -499,7 +498,6 @@ export function MerchantView({
           resetForm();
         } else {
           setFormError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
-          scrollToPricingSection();
         }
       }
     } catch (err) {
@@ -516,13 +514,14 @@ export function MerchantView({
 
       if (
         isPermissionDeniedError(err) ||
+        errMessage.includes("missing or insufficient permissions") ||
+        errMessage.includes("permission-denied") ||
+        errMessage.includes("insufficient permissions") ||
         errMessage.includes("permission") ||
-        errMessage.includes("permissions") ||
         errCode.includes("permission") ||
         isNonAdminAtLimit
       ) {
         setFormError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
-        scrollToPricingSection();
       } else {
         setFormError(
           formatFirestorePublishError(
@@ -1515,28 +1514,40 @@ export function MerchantView({
           </div>
         </div>
 
-        {formError && (
-          <button
-            type="button"
-            onClick={() => {
-              if (formError === FREEMIUM_LIMIT_FRIENDLY_MESSAGE) {
-                scrollToPricingSection();
-              }
-            }}
-            className={`w-full text-left rounded-xl bg-[#7F1D1D]/70 border border-[#F87171]/40 px-3 py-2.5 text-xs text-[#FEE2E2] ${
-              formError === FREEMIUM_LIMIT_FRIENDLY_MESSAGE
-                ? "cursor-pointer hover:border-[#FF5A36]"
-                : "cursor-default"
-            }`}
-          >
-            <p>{formError}</p>
-            {formError === FREEMIUM_LIMIT_FRIENDLY_MESSAGE && (
-              <p className="mt-1 font-bold text-[#FDBA74]">
-                Toca aquí para ver Planes y Precios Virú Business ↓
-              </p>
-            )}
-          </button>
-        )}
+        {formError && (() => {
+          const displayError = isPermissionDeniedError(formError)
+            ? FREEMIUM_LIMIT_FRIENDLY_MESSAGE
+            : formError;
+          const isFreemiumLimitMessage =
+            displayError === FREEMIUM_LIMIT_FRIENDLY_MESSAGE;
+          return (
+            <button
+              type="button"
+              onClick={() => {
+                if (isFreemiumLimitMessage) {
+                  scrollToPricingSection();
+                }
+              }}
+              className={`w-full text-left rounded-xl bg-[#7F1D1D]/75 border border-[#F87171]/60 px-3.5 py-3 text-xs text-[#FEE2E2] transition ${
+                isFreemiumLimitMessage
+                  ? "cursor-pointer hover:border-[#FF5A36] hover:bg-[#7F1D1D]/90"
+                  : "cursor-default"
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-[#FCA5A5] shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-semibold leading-relaxed">{displayError}</p>
+                  {isFreemiumLimitMessage && (
+                    <p className="font-bold text-[#FDBA74]">
+                      Toca aquí para ver Planes y Precios Virú Business ↓
+                    </p>
+                  )}
+                </div>
+              </div>
+            </button>
+          );
+        })()}
 
         <div className="flex gap-2.5">
           {editingPromoId && (
@@ -2230,7 +2241,11 @@ function PricingPlansShowcase({
   onSelectPaidPlan: (planName: string, priceLabel: string) => void;
 }) {
   return (
-    <section ref={sectionRef} className="space-y-3 pt-1">
+    <section
+      id={compact ? undefined : "planes-precios-viru"}
+      ref={sectionRef}
+      className="space-y-3 pt-1 scroll-mt-4"
+    >
       {!compact && (
         <div>
           <h2 className="text-base font-extrabold text-[#F8FAFC]">
