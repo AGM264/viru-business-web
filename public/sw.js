@@ -1,13 +1,14 @@
-const CACHE_NAME = "viru-business-shell-v13";
+const CACHE_NAME = "viru-business-shell-v16";
 const APP_SHELL_ASSETS = [
   "/",
   "/index.html",
-  "/manifest.json",
-  "/favicon.png",
-  "/assets/logo-viru-symbol.png",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
-  "/icons/apple-touch-icon.png"
+  "/manifest.json?v=2",
+  "/favicon.png?v=2",
+  "/assets/logo-viru-symbol.png?v=2",
+  "/icons/icon-192.png?v=2",
+  "/icons/icon-512.png?v=2",
+  "/icons/icon-maskable-512.png?v=2",
+  "/icons/apple-touch-icon.png?v=2"
 ];
 
 self.addEventListener("install", (event) => {

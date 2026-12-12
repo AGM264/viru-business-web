@@ -534,24 +534,30 @@ async function ensureCanPublishNewPromo(
   if (await hasUnlimitedPromoEntitlement(userEmail)) return;
   const normEmail = normalizeEmail(userEmail);
   const promosRef = collection(db, COLLECTION_PROMOCIONES);
-  const q = normEmail
-    ? query(
-        promosRef,
-        or(
-          where("ownerEmail", "==", normEmail),
-          where("userId", "==", uid),
-          where("ownerId", "==", uid)
-        ),
-        limit(1)
-      )
-    : query(
-        promosRef,
-        or(where("userId", "==", uid), where("ownerId", "==", uid)),
-        limit(1)
-      );
-  const snap = await getDocs(q);
-  if (!snap.empty) {
-    throw new FreemiumLimitError();
+
+  if (normEmail) {
+    const byEmailSnap = await getDocs(
+      query(promosRef, where("ownerEmail", "==", normEmail))
+    );
+    if (byEmailSnap.size >= 1) {
+      throw new FreemiumLimitError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+    }
+  }
+
+  if (uid) {
+    const byUserIdSnap = await getDocs(
+      query(promosRef, where("userId", "==", uid), limit(1))
+    );
+    if (byUserIdSnap.size >= 1) {
+      throw new FreemiumLimitError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+    }
+
+    const byOwnerIdSnap = await getDocs(
+      query(promosRef, where("ownerId", "==", uid), limit(1))
+    );
+    if (byOwnerIdSnap.size >= 1) {
+      throw new FreemiumLimitError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+    }
   }
 }
 
@@ -562,25 +568,29 @@ async function ensureCanActivateAnotherPromo(
   if (await hasUnlimitedPromoEntitlement(userEmail)) return;
   const normEmail = normalizeEmail(userEmail);
   const promosRef = collection(db, COLLECTION_PROMOCIONES);
-  const q = normEmail
-    ? query(
-        promosRef,
-        or(
-          where("ownerEmail", "==", normEmail),
-          where("userId", "==", uid),
-          where("ownerId", "==", uid)
-        )
-      )
-    : query(
-        promosRef,
-        or(where("userId", "==", uid), where("ownerId", "==", uid))
-      );
-  const snap = await getDocs(q);
-  const activeCount = snap.docs.filter(
-    (d) => d.data().activo !== false
-  ).length;
-  if (activeCount >= 1) {
-    throw new FreemiumLimitError();
+
+  if (normEmail) {
+    const byEmailSnap = await getDocs(
+      query(promosRef, where("ownerEmail", "==", normEmail))
+    );
+    const activeByEmail = byEmailSnap.docs.filter(
+      (d) => d.data().activo !== false
+    ).length;
+    if (activeByEmail >= 1) {
+      throw new FreemiumLimitError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+    }
+  }
+
+  if (uid) {
+    const byUserIdSnap = await getDocs(
+      query(promosRef, where("userId", "==", uid))
+    );
+    const activeByUid = byUserIdSnap.docs.filter(
+      (d) => d.data().activo !== false
+    ).length;
+    if (activeByUid >= 1) {
+      throw new FreemiumLimitError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+    }
   }
 }
 

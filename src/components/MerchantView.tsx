@@ -9,6 +9,15 @@ import {
 } from "react";
 import type { User } from "firebase/auth";
 import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  where,
+} from "firebase/firestore";
+import { db } from "../firebase";
+import {
   AlertCircle,
   BarChart3,
   Calendar,
@@ -493,6 +502,57 @@ export function MerchantView({
         await onUpdatePromo(editingPromoId, payload);
         resetForm();
       } else {
+        const userEmailLower = (user?.email ?? "").trim().toLowerCase();
+        if (userEmailLower !== "tvacila@gmail.com") {
+          let hasActiveVipDoc = false;
+          if (userEmailLower) {
+            try {
+              const vipSnap = await getDoc(
+                doc(db, "comercios_autorizados", userEmailLower)
+              );
+              if (vipSnap.exists()) {
+                const vipData = vipSnap.data();
+                const isActive = vipData.activo !== false;
+                const notExpired =
+                  !vipData.fechaVencimiento ||
+                  (typeof vipData.fechaVencimiento.toMillis === "function"
+                    ? vipData.fechaVencimiento.toMillis() > Date.now()
+                    : true);
+                hasActiveVipDoc = isActive && notExpired;
+              }
+            } catch {
+              hasActiveVipDoc = false;
+            }
+          }
+
+          if (!hasActiveVipDoc) {
+            if (userEmailLower) {
+              const snapshot = await getDocs(
+                query(
+                  collection(db, "promociones"),
+                  where("ownerEmail", "==", userEmailLower)
+                )
+              );
+              if (snapshot.size >= 1) {
+                setFormError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+                return;
+              }
+            }
+            if (user?.uid) {
+              const byUidSnap = await getDocs(
+                query(
+                  collection(db, "promociones"),
+                  where("userId", "==", user.uid)
+                )
+              );
+              if (byUidSnap.size >= 1) {
+                setFormError(FREEMIUM_LIMIT_FRIENDLY_MESSAGE);
+                return;
+              }
+            }
+          }
+        }
+
         const published = await onPublishPromo(payload);
         if (published) {
           resetForm();
@@ -1394,10 +1454,8 @@ export function MerchantView({
             )}
           </div>
           <input
-            type="number"
+            type="text"
             inputMode="numeric"
-            min={0}
-            max={90}
             value={discountInput}
             onChange={(e) => {
               const digitsOnly = e.target.value.replace(/\D/g, "");
@@ -1408,7 +1466,7 @@ export function MerchantView({
                 setDiscountInput(String(n));
               }
             }}
-            placeholder="Ej. 5 (deja vacío o en 0 si es evento)"
+            placeholder="Ej. 50 (deja vacío o en 0 si es evento)"
             className="w-full h-11 px-3.5 rounded-[14px] bg-[#0F172A] border border-[#334155] text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:outline-none focus:border-[#FF5A36]"
           />
         </div>
